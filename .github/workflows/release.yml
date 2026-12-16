@@ -1,0 +1,187 @@
+name: Release VibeCord
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.0.0)"
+        required: true
+        default: "v1.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    name: Build Linux (x86_64)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libssl-dev \
+            pkg-config
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+
+      - name: Install frontend dependencies & build UI
+        run: |
+          npm ci
+          npm run build
+
+      - name: Run Rust unit & self-updater tests
+        working-directory: src-tauri
+        run: cargo test
+
+      - name: Build Linux release binary and .deb bundle
+        run: |
+          npx tauri build --bundles deb
+          mkdir -p release-artifacts
+          cp src-tauri/target/release/vibecord release-artifacts/vibecord-linux-x86_64
+          chmod +x release-artifacts/vibecord-linux-x86_64
+          DEB_FILE=$(find src-tauri/target/release/bundle/deb -name "*.deb" | head -n 1)
+          if [ -n "$DEB_FILE" ]; then
+            cp "$DEB_FILE" release-artifacts/vibecord-linux-x86_64.deb
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-x86_64
+          path: release-artifacts/*
+
+  build-windows:
+    name: Build Windows (x86_64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+
+      - name: Install frontend dependencies & build UI
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build Windows portable .exe and NSIS installer
+        shell: pwsh
+        run: |
+          npx tauri build --bundles nsis
+          New-Item -ItemType Directory -Force -Path release-artifacts | Out-Null
+          Copy-Item "src-tauri/target/release/vibecord.exe" "release-artifacts/vibecord-windows-x86_64.exe"
+          $nsis = Get-ChildItem -Path "src-tauri/target/release/bundle/nsis" -Filter "*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($nsis) {
+            Copy-Item $nsis.FullName "release-artifacts/VibeCord-setup-windows-x86_64.exe"
+          }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x86_64
+          path: release-artifacts/*
+
+  build-macos:
+    name: Build macOS (${{ matrix.arch }})
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: aarch64
+            target: aarch64-apple-darwin
+          - arch: x86_64
+            target: x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+          key: macos-${{ matrix.arch }}
+
+      - name: Install frontend dependencies & build UI
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build macOS .app archive
+        run: |
+          npx tauri build --target ${{ matrix.target }} --bundles app
+          mkdir -p release-artifacts
+          APP_DIR=$(find src-tauri/target/${{ matrix.target }}/release/bundle/macos -maxdepth 1 -name "*.app" | head -n 1)
+          tar -czf "release-artifacts/vibecord-macos-${{ matrix.arch }}.app.tar.gz" -C "$(dirname "$APP_DIR")" "$(basename "$APP_DIR")"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ matrix.arch }}
+          path: release-artifacts/*
+
+  publish-release:
+    name: Publish GitHub Release & Checksums
+    needs: [build-linux, build-windows, build-macos]
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Download all built artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: all-artifacts
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums.txt
+        working-directory: all-artifacts
+        run: |
+          sha256sum * > checksums.txt
+          cat checksums.txt
+
+      - name: Resolve release tag
+        id: tag
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "name=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag.outputs.name }}
+          name: "VibeCord ${{ steps.tag.outputs.name }}"
+          generate_release_notes: true
+          files: all-artifacts/*

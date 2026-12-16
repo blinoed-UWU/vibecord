@@ -1,0 +1,80 @@
+@import "tailwindcss";
+
+:root {
+  --vc-canvas: #111318;
+  --vc-panel: #181b22;
+  --vc-panel-elevated: #1e222b;
+  --vc-card-ink: #0d0e12;
+  --vc-border: #252a34;
+  --vc-border-strong: #323948;
+  --vc-accent: #5865f2;
+  --vc-accent-hover: #4752c4;
+  --vc-emerald: #23a55a;
+  --vc-amber: #f0b232;
+  --vc-crimson: #ed4245;
+  --vc-text: #f2f4f8;
+  --vc-text-muted: #9aa2b2;
+  --vc-text-dim: #6f788a;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--vc-canvas);
+  color: var(--vc-text);
+  font-family:
+    "Inter",
+    "Cantarell",
+    "Segoe UI",
+    system-ui,
+    -apple-system,
+    sans-serif;
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+.font-mono-num {
+  font-family: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Accessible high-contrast focus indicator (WCAG 2.2 SC 2.4.11) */
+:focus-visible {
+  outline: 2px solid #8ea1ff;
+  outline-offset: 2px;
+}
+
+/* Subtle custom scrollbars for studio panels */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #2b3140;
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #3d4558;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

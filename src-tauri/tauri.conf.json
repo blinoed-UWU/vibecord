@@ -1,0 +1,50 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "VibeCord",
+  "version": "1.0.0",
+  "identifier": "dev.blinoed.vibecord",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [
+      {
+        "label": "main",
+        "title": "VibeCord — Статус и картинки для Discord",
+        "width": 1060,
+        "height": 720,
+        "minWidth": 820,
+        "minHeight": 600,
+        "resizable": true,
+        "center": true,
+        "visible": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' https: http: data: blob: asset: http://asset.localhost; style-src 'self' 'unsafe-inline'; connect-src 'self' https: http: ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "category": "Utility",
+    "shortDescription": "Кастомный статус и картинки для Discord Rich Presence",
+    "longDescription": "Кроссплатформенное десктопное приложение для настройки кастомного статуса Discord Rich Presence с картинками, пресетами, фоновым режимом в трее и автообновлением через GitHub Releases.",
+    "linux": {
+      "deb": {
+        "depends": ["libwebkit2gtk-4.1-0", "libayatana-appindicator3-1"]
+      }
+    }
+  }
+}
