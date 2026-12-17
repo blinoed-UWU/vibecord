@@ -1,9 +1,16 @@
-import { ArrowDownToLine, Download, RefreshCw } from "lucide-react";
+import {
+  ArrowDownToLine,
+  Download,
+  Radio,
+  RefreshCw,
+} from "lucide-react";
 import type { RpcConnectionStatus, UpdateCheckResult } from "../types";
 
 interface HeaderBarProps {
   appVersion: string;
   rpcStatus: RpcConnectionStatus;
+  liveAutoApply: boolean;
+  liveSyncing: boolean;
   updateInfo: UpdateCheckResult | null;
   checkingUpdate: boolean;
   onOpenUpdater: () => void;
@@ -13,6 +20,8 @@ interface HeaderBarProps {
 export function HeaderBar({
   appVersion,
   rpcStatus,
+  liveAutoApply,
+  liveSyncing,
   updateInfo,
   checkingUpdate,
   onOpenUpdater,
@@ -28,14 +37,14 @@ export function HeaderBar({
         return {
           dot: "bg-[#23A55A]",
           text: `Подключено: ${displayName}`,
-          tone: "border-[#23A55A]/30 bg-[#23A55A]/10 text-[#A7F3C5]",
+          tone: "border-[#23A55A]/35 bg-[#23A55A]/12 text-[#A7F3C5]",
         };
       }
       case "connecting":
         return {
-          dot: "bg-[#5865F2] animate-pulse",
+          dot: "bg-[var(--vc-accent)] animate-pulse",
           text: "Подключение к Discord...",
-          tone: "border-[#5865F2]/35 bg-[#5865F2]/15 text-[#C9CFFF]",
+          tone: "border-[var(--vc-accent-border)] bg-[var(--vc-accent-soft)] text-[var(--vc-accent-text)]",
         };
       case "reconnecting":
         return {
@@ -52,9 +61,9 @@ export function HeaderBar({
       case "idle":
       default:
         return {
-          dot: "bg-[#6F788A]",
+          dot: "bg-[#8A94A8]",
           text: "Статус выключен",
-          tone: "border-[#252A34] bg-[#181B22] text-[#9AA2B2]",
+          tone: "border-[var(--vc-border)] bg-[var(--vc-panel)] text-[var(--vc-text-muted)]",
         };
     }
   })();
@@ -62,32 +71,47 @@ export function HeaderBar({
   const hasUpdate = Boolean(updateInfo?.update_available);
 
   return (
-    <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[#252A34] bg-[#14171E] px-5 py-3">
+    <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--vc-border)] bg-[var(--vc-header)] px-5 py-2.5">
       <div className="flex items-center gap-3">
-        <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#313A54] bg-[#191E2D] shadow-sm">
+        <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-[var(--vc-border-strong)] bg-[var(--vc-panel-elevated)]">
           <img
             src="/presets/vibecode.png"
             alt=""
             aria-hidden="true"
-            className="h-7 w-7 rounded-md object-cover"
+            className="h-full w-full object-cover"
           />
         </div>
         <div>
           <div className="flex items-center gap-2">
-            <h1 className="text-[15px] font-semibold tracking-tight text-[#F2F4F8]">
+            <h1 className="text-[15px] font-semibold tracking-tight text-[var(--vc-text)]">
               VibeCord
             </h1>
-            <span className="font-mono-num rounded bg-[#1E222B] px-1.5 py-0.5 text-[11px] text-[#9AA2B2]">
+            <span className="font-mono-num rounded-md border border-[var(--vc-border)] bg-[var(--vc-panel-elevated)] px-1.5 py-0.5 text-[11px] text-[var(--vc-text-muted)]">
               v{appVersion}
             </span>
           </div>
-          <p className="text-xs text-[#8C95A6]">
-            Статус и картинки для Discord
+          <p className="text-xs text-[var(--vc-text-muted)]">
+            Студия статуса и обложек для Discord
           </p>
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center gap-2.5">
+      <div className="flex flex-wrap items-center gap-2">
+        {liveAutoApply && rpcStatus.kind === "connected" && (
+          <div
+            role="status"
+            aria-live="polite"
+            title="Изменения автоматически отправляются в Discord через 1,2 сек после ввода"
+            className="inline-flex items-center gap-1.5 rounded-full border border-[var(--vc-accent-border)] bg-[var(--vc-accent-soft)] px-2.5 py-1 text-[11px] font-medium text-[var(--vc-accent-text)]"
+          >
+            <Radio
+              className={`h-3 w-3 ${liveSyncing ? "animate-pulse" : ""}`}
+              aria-hidden="true"
+            />
+            <span>{liveSyncing ? "Синхронизация..." : "Автосинхронизация"}</span>
+          </div>
+        )}
+
         <div
           role="status"
           aria-live="polite"
@@ -97,7 +121,7 @@ export function HeaderBar({
             className={`h-2 w-2 shrink-0 rounded-full ${statusDisplay.dot}`}
             aria-hidden="true"
           />
-          <span className="max-w-[220px] truncate">{statusDisplay.text}</span>
+          <span className="max-w-[210px] truncate">{statusDisplay.text}</span>
         </div>
 
         <button
@@ -105,8 +129,8 @@ export function HeaderBar({
           onClick={onOpenUpdater}
           className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
             hasUpdate
-              ? "border-[#5865F2] bg-[#5865F2] text-white hover:bg-[#4752C4]"
-              : "border-[#2B3140] bg-[#1A1E27] text-[#C9D0DF] hover:border-[#3D465A] hover:bg-[#222733]"
+              ? "vc-btn-primary border-transparent font-semibold"
+              : "border-[var(--vc-border)] bg-[var(--vc-panel-elevated)] text-[#D8DEE9] hover:border-[var(--vc-border-strong)] hover:text-white"
           }`}
         >
           {checkingUpdate ? (
@@ -125,10 +149,10 @@ export function HeaderBar({
           type="button"
           onClick={onHideToTray}
           title="Свернуть окно в системный трей — статус продолжит работать в фоне"
-          className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[#2B3140] bg-[#1A1E27] px-3 py-1.5 text-xs font-medium text-[#C9D0DF] transition-colors hover:border-[#3D465A] hover:bg-[#222733] cursor-pointer"
+          className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[var(--vc-border)] bg-[var(--vc-panel-elevated)] px-3 py-1.5 text-xs font-medium text-[#D8DEE9] transition-colors hover:border-[var(--vc-border-strong)] hover:text-white cursor-pointer"
         >
           <ArrowDownToLine className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>Свернуть в фон</span>
+          <span>В трей</span>
         </button>
       </div>
     </header>

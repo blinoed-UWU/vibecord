@@ -1,5 +1,12 @@
-import { useEffect } from "react";
-import { CheckCircle2, Download, RefreshCw, RotateCw, X } from "lucide-react";
+import { useEffect, useRef } from "react";
+import {
+  CheckCircle2,
+  Download,
+  RefreshCw,
+  RotateCw,
+  ShieldCheck,
+  X,
+} from "lucide-react";
 import { formatBytes } from "../constants";
 import type { UpdateCheckResult, UpdateProgressEvent } from "../types";
 
@@ -30,8 +37,12 @@ export function UpdateModal({
   onInstallNow,
   onRestartNow,
 }: UpdateModalProps) {
+  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+
   useEffect(() => {
     if (!open) return;
+    closeBtnRef.current?.focus();
+
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !installing) {
         onClose();
@@ -44,37 +55,52 @@ export function UpdateModal({
   if (!open) return null;
 
   const isReadyToRestart = progress?.stage === "ready_to_restart";
+  const isVerifying = progress?.stage === "verifying";
   const hasUpdate = Boolean(updateInfo?.update_available);
+  const hasChecksum = Boolean(updateInfo?.checksums_url);
+
+  const shaStatusText = (() => {
+    if (isReadyToRestart) return "Контрольная сумма SHA-256 подтверждена";
+    if (isVerifying) return "Проверка контрольной суммы SHA-256...";
+    if (hasChecksum) return "Загрузка защищена проверкой SHA-256";
+    return null;
+  })();
 
   return (
     <div
       role="dialog"
       aria-modal="true"
       aria-labelledby="update-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-[2px]"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !installing) {
+          onClose();
+        }
+      }}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-[2px]"
     >
-      <div className="w-full max-w-lg rounded-2xl border border-[#2D3445] bg-[#181B22] p-5 shadow-2xl">
+      <div className="w-full max-w-lg rounded-2xl border border-[var(--vc-border-strong)] bg-[var(--vc-panel)] p-5 shadow-2xl">
         <div className="mb-4 flex items-start justify-between gap-3">
           <div>
             <h2
               id="update-modal-title"
-              className="text-base font-semibold text-[#F2F4F8]"
+              className="text-base font-semibold text-[var(--vc-text)]"
             >
               Обновления VibeCord
             </h2>
-            <p className="text-xs text-[#9AA2B2]">
+            <p className="text-xs text-[var(--vc-text-muted)]">
               Текущая версия:{" "}
-              <span className="font-mono-num text-[#E2E6F0]">
+              <span className="font-mono-num text-[#E4E8F2]">
                 v{appVersion}
               </span>
             </p>
           </div>
           <button
+            ref={closeBtnRef}
             type="button"
             disabled={installing}
             onClick={onClose}
             aria-label="Закрыть окно обновлений"
-            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#2B3140] bg-[#13161D] text-[#9AA2B2] hover:text-white cursor-pointer disabled:opacity-40"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--vc-border)] bg-[var(--vc-input)] text-[var(--vc-text-muted)] hover:border-[var(--vc-border-strong)] hover:text-white cursor-pointer disabled:opacity-40"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -85,47 +111,66 @@ export function UpdateModal({
           {error && (
             <div
               role="alert"
-              className="rounded-lg border border-[#ED4245]/40 bg-[#ED4245]/10 px-3 py-2.5 text-xs text-[#FFB5B7]"
+              className="rounded-lg border border-[#ED4245]/45 bg-[#ED4245]/10 px-3 py-2.5 text-xs text-[#FFB5B7]"
             >
               {error}
             </div>
           )}
 
           {updateInfo && !hasUpdate && !isReadyToRestart && (
-            <div className="flex items-center gap-2.5 rounded-xl border border-[#23A55A]/30 bg-[#23A55A]/10 px-3.5 py-3 text-xs text-[#B6F7D0]">
+            <div className="flex items-center gap-2.5 rounded-xl border border-[#23A55A]/35 bg-[#23A55A]/12 px-3.5 py-3 text-xs text-[#B6F7D0]">
               <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
               <span>
-                Установлена последняя доступная версия (v
-                {updateInfo.latest_version}).
+                Установлена актуальная версия (v{updateInfo.latest_version}).
               </span>
             </div>
           )}
 
           {updateInfo && hasUpdate && (
-            <div className="space-y-3 rounded-xl border border-[#5865F2]/35 bg-[#12151D] p-3.5">
+            <div className="space-y-3 rounded-xl border border-[var(--vc-accent-border)] bg-[var(--vc-input)] p-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="text-sm font-semibold text-[#F2F4F8]">
+                <div className="text-sm font-semibold text-[var(--vc-text)]">
                   {updateInfo.release_name}
                 </div>
-                <span className="font-mono-num rounded-full bg-[#5865F2]/20 px-2.5 py-0.5 text-xs font-medium text-[#C5CDFF]">
-                  v{updateInfo.current_version} → v{updateInfo.latest_version}
+                <span className="font-mono-num vc-pill-active rounded-full border px-2.5 py-0.5 text-xs font-medium">
+                  v{updateInfo.current_version} до v{updateInfo.latest_version}
                 </span>
               </div>
 
               {updateInfo.release_notes.trim() && (
-                <div className="max-h-36 overflow-y-auto whitespace-pre-wrap rounded-lg border border-[#232834] bg-[#0E1016] p-2.5 text-xs text-[#C7CFDF]">
+                <div className="max-h-40 overflow-y-auto whitespace-pre-wrap rounded-lg border border-[var(--vc-border)] bg-[var(--vc-card-ink)] p-3 text-xs leading-relaxed text-[#CFD6E4]">
                   {updateInfo.release_notes}
                 </div>
               )}
 
-              {updateInfo.asset_name && (
-                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#9AA2B2]">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--vc-text-muted)]">
+                {updateInfo.asset_name && (
                   <span className="font-mono-num">{updateInfo.asset_name}</span>
-                  {updateInfo.asset_size ? (
-                    <span className="font-mono-num">
-                      {formatBytes(updateInfo.asset_size)}
-                    </span>
-                  ) : null}
+                )}
+                {updateInfo.asset_size ? (
+                  <span className="font-mono-num">
+                    {formatBytes(updateInfo.asset_size)}
+                  </span>
+                ) : null}
+              </div>
+
+              {shaStatusText && (
+                <div
+                  className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium ${
+                    isReadyToRestart
+                      ? "border-[#23A55A]/40 bg-[#23A55A]/12 text-[#9DF0BE]"
+                      : "border-[var(--vc-border)] bg-[var(--vc-panel)] text-[#CFD6E4]"
+                  }`}
+                >
+                  <ShieldCheck
+                    className={`h-3.5 w-3.5 shrink-0 ${
+                      isReadyToRestart
+                        ? "text-[#3BD27A]"
+                        : "text-[var(--vc-accent-text)]"
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <span>{shaStatusText}</span>
                 </div>
               )}
 
@@ -139,10 +184,10 @@ export function UpdateModal({
 
           {/* Live download & SHA-256 progress */}
           {progress && (
-            <div className="space-y-2 rounded-xl border border-[#2B3140] bg-[#111318] p-3">
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-[#E2E6F0]">{progress.message}</span>
-                <span className="font-mono-num text-[#9AA2B2]">
+            <div className="space-y-2 rounded-xl border border-[var(--vc-border-strong)] bg-[var(--vc-input)] p-3">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="text-[#E4E8F2]">{progress.message}</span>
+                <span className="font-mono-num text-[var(--vc-text-muted)]">
                   {progress.percent}%
                 </span>
               </div>
@@ -151,17 +196,21 @@ export function UpdateModal({
                 aria-valuemin={0}
                 aria-valuemax={100}
                 aria-valuenow={progress.percent}
-                className="h-2 w-full overflow-hidden rounded-full bg-[#222733]"
+                aria-label="Прогресс установки обновления"
+                className="h-2 w-full overflow-hidden rounded-full bg-[var(--vc-panel-elevated)]"
               >
                 <div
-                  className={`h-full transition-all duration-150 ${
-                    isReadyToRestart ? "bg-[#23A55A]" : "bg-[#5865F2]"
-                  }`}
-                  style={{ width: `${progress.percent}%` }}
+                  className="h-full transition-all duration-150"
+                  style={{
+                    width: `${progress.percent}%`,
+                    backgroundColor: isReadyToRestart
+                      ? "#23A55A"
+                      : "var(--vc-accent)",
+                  }}
                 />
               </div>
               {progress.total_bytes ? (
-                <div className="font-mono-num text-[11px] text-[#8C95A6]">
+                <div className="font-mono-num text-[11px] text-[var(--vc-text-muted)]">
                   {formatBytes(progress.downloaded_bytes)} /{" "}
                   {formatBytes(progress.total_bytes)}
                 </div>
@@ -176,7 +225,7 @@ export function UpdateModal({
             type="button"
             disabled={checking || installing}
             onClick={onCheckNow}
-            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#2F3748] bg-[#1E222B] px-3.5 py-1.5 text-xs font-medium text-[#E2E6F0] hover:border-[#4A5570] cursor-pointer disabled:opacity-50"
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[var(--vc-border-strong)] bg-[var(--vc-panel-elevated)] px-3.5 py-1.5 text-xs font-medium text-[#E4E8F2] hover:border-[var(--vc-accent-border)] hover:text-white cursor-pointer disabled:opacity-50"
           >
             <RefreshCw
               className={`h-3.5 w-3.5 ${checking ? "animate-spin" : ""}`}
@@ -189,7 +238,7 @@ export function UpdateModal({
             <button
               type="button"
               onClick={onRestartNow}
-              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[#23A55A] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#1E8E4C] cursor-pointer"
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[#23A55A] px-4 py-1.5 text-xs font-semibold text-[#06140B] hover:bg-[#1E9450] cursor-pointer"
             >
               <RotateCw className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Перезапустить VibeCord</span>
@@ -199,7 +248,7 @@ export function UpdateModal({
               type="button"
               disabled={installing}
               onClick={onInstallNow}
-              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[#5865F2] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#4752C4] cursor-pointer disabled:opacity-50"
+              className="vc-btn-primary inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-4 py-1.5 text-xs font-semibold cursor-pointer disabled:opacity-50"
             >
               <Download className="h-3.5 w-3.5" aria-hidden="true" />
               <span>

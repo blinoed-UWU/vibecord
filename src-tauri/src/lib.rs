@@ -2,35 +2,185 @@ pub mod discord_rpc;
 pub mod image_upload;
 pub mod models;
 pub mod presets;
+pub mod single_instance;
 pub mod storage;
 pub mod tray;
 pub mod updater;
 
-use std::path::PathBuf;
+use std::collections::{HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_autostart::MacosLauncher;
 
-use crate::discord_rpc::RpcManager;
+use crate::discord_rpc::{unix_now, RpcManager};
 use crate::models::{
-    ActivityConfig, AppSettings, DiscordAppLookup, PersistedState, Preset, RpcConnectionStatus,
-    UpdateCheckResult,
+    ActivityConfig, AppSettings, DiscordAppLookup, PersistedState, Preset, RotationConfig,
+    RpcConnectionStatus, RpcLogEntry, UpdateCheckResult,
 };
 use crate::presets::builtin_presets;
-use crate::storage::{default_state_path, load_state_from_path, save_state_to_path};
+use crate::single_instance::SingleInstanceGuard;
+use crate::storage::{
+    default_state_path, export_presets_to_path, import_presets_from_path,
+    load_state_from_path_with_migration, save_state_to_path,
+};
+
+const MAX_RPC_LOGS: usize = 80;
 
 pub struct AppState {
     pub persisted: Mutex<PersistedState>,
     pub state_path: PathBuf,
     pub rpc: RpcManager,
+    pub rpc_logs: Arc<Mutex<VecDeque<RpcLogEntry>>>,
     pub latest_update: Mutex<Option<UpdateCheckResult>>,
+    pub last_rotation_at: Mutex<Instant>,
+    pub rotation_counter: AtomicU64,
+    pub single_instance: SingleInstanceGuard,
 }
 
 impl AppState {
     fn save_locked(&self, guard: &PersistedState) -> Result<(), String> {
         save_state_to_path(&self.state_path, guard).map_err(|e| e.to_string())
+    }
+
+    fn reset_rotation_clock(&self) {
+        if let Ok(mut ts) = self.last_rotation_at.lock() {
+            *ts = Instant::now();
+        }
+    }
+
+    fn next_rotation_seed(&self) -> u64 {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos() as u64);
+        let step = self.rotation_counter.fetch_add(1, Ordering::Relaxed);
+        nanos ^ step.wrapping_mul(0x517C_C1B7_2722_0A95)
+    }
+}
+
+fn push_rpc_log(logs: &Arc<Mutex<VecDeque<RpcLogEntry>>>, app: &AppHandle, entry: RpcLogEntry) {
+    if let Ok(mut guard) = logs.lock() {
+        guard.push_back(entry.clone());
+        while guard.len() > MAX_RPC_LOGS {
+            guard.pop_front();
+        }
+    }
+    let _ = app.emit("rpc://log", &entry);
+}
+
+/// Select the next preset ID for rotation (sequential or shuffle without immediate repeat).
+/// Falls back to all available presets when `rotation.preset_ids` is empty or contains no valid IDs.
+pub fn pick_next_rotation_preset(
+    presets: &[Preset],
+    rotation: &RotationConfig,
+    current_active_id: &str,
+    rng_seed: u64,
+) -> Option<String> {
+    let available: HashSet<&str> = presets.iter().map(|p| p.id.as_str()).collect();
+    let mut seen = HashSet::new();
+    let mut pool: Vec<&str> = rotation
+        .preset_ids
+        .iter()
+        .map(String::as_str)
+        .filter(|id| available.contains(id) && seen.insert(*id))
+        .collect();
+
+    if pool.is_empty() {
+        pool = presets.iter().map(|p| p.id.as_str()).collect();
+    }
+    if pool.is_empty() {
+        return None;
+    }
+    if pool.len() == 1 {
+        return Some(pool[0].to_string());
+    }
+
+    if rotation.shuffle {
+        let candidates: Vec<&str> = pool
+            .iter()
+            .copied()
+            .filter(|&id| id != current_active_id)
+            .collect();
+        let choice_slice = if candidates.is_empty() {
+            &pool
+        } else {
+            &candidates
+        };
+
+        // SplitMix64 mixing for uniform, crate-free pseudo-random selection
+        let mut z = rng_seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^= z >> 31;
+        let idx = (z as usize) % choice_slice.len();
+        return Some(choice_slice[idx].to_string());
+    }
+
+    let next_idx = pool
+        .iter()
+        .position(|&id| id == current_active_id)
+        .map_or(0, |pos| (pos + 1) % pool.len());
+    Some(pool[next_idx].to_string())
+}
+
+fn advance_rotation_with_state(
+    app: &AppHandle,
+    state: &AppState,
+    reason: &str,
+) -> Result<PersistedState, String> {
+    let seed = state.next_rotation_seed();
+    let (snapshot, preset_name, activity) = {
+        let mut guard = state
+            .persisted
+            .lock()
+            .map_err(|_| "ошибка блокировки состояния".to_string())?;
+        let next_id = pick_next_rotation_preset(
+            &guard.presets,
+            &guard.rotation,
+            &guard.active_preset_id,
+            seed,
+        )
+        .ok_or_else(|| "нет доступных пресетов для переключения".to_string())?;
+
+        let found = guard
+            .presets
+            .iter()
+            .find(|p| p.id == next_id)
+            .cloned()
+            .ok_or_else(|| format!("пресет '{next_id}' не найден"))?;
+
+        guard.active_preset_id = found.id;
+        guard.current_activity = found.activity.clone();
+        state.save_locked(&guard)?;
+        (guard.clone(), found.name, found.activity)
+    };
+
+    state.reset_rotation_clock();
+    if state.rpc.is_active() {
+        state.rpc.apply(activity, true);
+    }
+
+    push_rpc_log(
+        &state.rpc_logs,
+        app,
+        RpcLogEntry {
+            timestamp_unix: unix_now(),
+            level: "info".to_string(),
+            message: format!("{reason}: «{preset_name}»"),
+        },
+    );
+    let _ = app.emit("app://state-changed", &snapshot);
+    tray::refresh_tray_menu(app);
+    Ok(snapshot)
+}
+
+pub(crate) fn shutdown_app_inner(app: &AppHandle) {
+    if let Some(state) = app.try_state::<AppState>() {
+        state.single_instance.release();
+        state.rpc.shutdown();
     }
 }
 
@@ -44,6 +194,20 @@ pub(crate) fn toggle_rpc_inner(app: &AppHandle) {
         state.rpc.apply(guard.current_activity.clone(), true);
     }
     tray::refresh_tray_menu(app);
+}
+
+pub(crate) fn reset_rpc_timer_inner(app: &AppHandle) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    state.rpc.reset_timer();
+}
+
+pub(crate) fn trigger_rotation_next_inner(app: &AppHandle) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    let _ = advance_rotation_with_state(app, &state, "Следующий пресет (трей)");
 }
 
 pub(crate) fn apply_preset_by_id_inner(app: &AppHandle, preset_id: &str) {
@@ -63,6 +227,7 @@ pub(crate) fn apply_preset_by_id_inner(app: &AppHandle, preset_id: &str) {
         guard.clone()
     };
 
+    state.reset_rotation_clock();
     state.rpc.apply(next_state.current_activity.clone(), true);
     let _ = app.emit("app://state-changed", &next_state);
     tray::refresh_tray_menu(app);
@@ -110,6 +275,43 @@ fn disconnect_rpc(app: AppHandle, state: State<'_, AppState>) -> Result<(), Stri
 }
 
 #[tauri::command]
+fn reset_rpc_timer(state: State<'_, AppState>) -> Result<(), String> {
+    state.rpc.reset_timer();
+    Ok(())
+}
+
+#[tauri::command]
+fn reconnect_rpc(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let fallback = state
+        .persisted
+        .lock()
+        .ok()
+        .map(|guard| guard.current_activity.clone());
+    state.rpc.force_reconnect(fallback);
+    tray::refresh_tray_menu(&app);
+    Ok(())
+}
+
+#[tauri::command]
+fn get_rpc_logs(state: State<'_, AppState>) -> Result<Vec<RpcLogEntry>, String> {
+    let guard = state
+        .rpc_logs
+        .lock()
+        .map_err(|_| "ошибка блокировки журнала RPC".to_string())?;
+    Ok(guard.iter().cloned().collect())
+}
+
+#[tauri::command]
+fn clear_rpc_logs(state: State<'_, AppState>) -> Result<(), String> {
+    let mut guard = state
+        .rpc_logs
+        .lock()
+        .map_err(|_| "ошибка блокировки журнала RPC".to_string())?;
+    guard.clear();
+    Ok(())
+}
+
+#[tauri::command]
 fn save_draft_activity(
     state: State<'_, AppState>,
     activity: ActivityConfig,
@@ -147,6 +349,7 @@ fn select_preset(
         (guard.clone(), preset.activity)
     };
 
+    state.reset_rotation_clock();
     if apply_if_connected && state.rpc.is_active() {
         state.rpc.apply(activity, false);
     }
@@ -158,8 +361,11 @@ fn select_preset(
 fn save_preset(
     app: AppHandle,
     state: State<'_, AppState>,
-    preset: Preset,
+    mut preset: Preset,
 ) -> Result<PersistedState, String> {
+    if preset.category.trim().is_empty() {
+        preset.category = "custom".to_string();
+    }
     let snapshot = {
         let mut guard = state
             .persisted
@@ -168,11 +374,68 @@ fn save_preset(
         if let Some(existing) = guard.presets.iter_mut().find(|p| p.id == preset.id) {
             existing.name = preset.name.clone();
             existing.activity = preset.activity.clone();
+            existing.favorite = preset.favorite;
+            if !existing.builtin {
+                existing.category = preset.category.clone();
+            }
         } else {
             guard.presets.push(preset.clone());
         }
         guard.active_preset_id = preset.id;
         guard.current_activity = preset.activity;
+        state.save_locked(&guard)?;
+        guard.clone()
+    };
+    tray::refresh_tray_menu(&app);
+    Ok(snapshot)
+}
+
+#[tauri::command]
+fn toggle_favorite_preset(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    preset_id: String,
+) -> Result<PersistedState, String> {
+    let snapshot = {
+        let mut guard = state
+            .persisted
+            .lock()
+            .map_err(|_| "ошибка блокировки состояния".to_string())?;
+        let preset = guard
+            .presets
+            .iter_mut()
+            .find(|p| p.id == preset_id)
+            .ok_or_else(|| format!("пресет '{preset_id}' не найден"))?;
+        preset.favorite = !preset.favorite;
+        state.save_locked(&guard)?;
+        guard.clone()
+    };
+    tray::refresh_tray_menu(&app);
+    Ok(snapshot)
+}
+
+#[tauri::command]
+fn rename_preset(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    preset_id: String,
+    name: String,
+) -> Result<PersistedState, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err("название пресета не может быть пустым".to_string());
+    }
+    let snapshot = {
+        let mut guard = state
+            .persisted
+            .lock()
+            .map_err(|_| "ошибка блокировки состояния".to_string())?;
+        let preset = guard
+            .presets
+            .iter_mut()
+            .find(|p| p.id == preset_id)
+            .ok_or_else(|| format!("пресет '{preset_id}' не найден"))?;
+        preset.name = trimmed.to_string();
         state.save_locked(&guard)?;
         guard.clone()
     };
@@ -196,6 +459,7 @@ fn delete_preset(
                 return Err("встроенный пресет нельзя удалить (его можно сбросить)".to_string());
             }
             guard.presets.remove(pos);
+            guard.rotation.preset_ids.retain(|id| id != &preset_id);
             if guard.active_preset_id == preset_id && !guard.presets.is_empty() {
                 guard.active_preset_id = guard.presets[0].id.clone();
                 guard.current_activity = guard.presets[0].activity.clone();
@@ -244,10 +508,79 @@ fn reset_builtin_preset(
 }
 
 #[tauri::command]
+fn update_rotation(
+    state: State<'_, AppState>,
+    mut rotation: RotationConfig,
+) -> Result<PersistedState, String> {
+    rotation.interval_minutes = rotation.interval_minutes.clamp(1, 1440);
+    let snapshot = {
+        let mut guard = state
+            .persisted
+            .lock()
+            .map_err(|_| "ошибка блокировки состояния".to_string())?;
+        let valid_ids: HashSet<&str> = guard.presets.iter().map(|p| p.id.as_str()).collect();
+        let mut seen = HashSet::new();
+        rotation
+            .preset_ids
+            .retain(|id| valid_ids.contains(id.as_str()) && seen.insert(id.clone()));
+        guard.rotation = rotation;
+        state.save_locked(&guard)?;
+        guard.clone()
+    };
+    state.reset_rotation_clock();
+    Ok(snapshot)
+}
+
+#[tauri::command]
+fn trigger_rotation_next(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<PersistedState, String> {
+    advance_rotation_with_state(&app, &state, "Переключение пресета")
+}
+
+#[tauri::command]
+fn export_presets_file(
+    state: State<'_, AppState>,
+    file_path: String,
+) -> Result<usize, String> {
+    let presets = state
+        .persisted
+        .lock()
+        .map_err(|_| "ошибка блокировки состояния".to_string())?
+        .presets
+        .clone();
+    export_presets_to_path(Path::new(&file_path), &presets).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn import_presets_file(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    file_path: String,
+) -> Result<(PersistedState, usize), String> {
+    let (snapshot, imported_count) = {
+        let mut guard = state
+            .persisted
+            .lock()
+            .map_err(|_| "ошибка блокировки состояния".to_string())?;
+        let count = import_presets_from_path(Path::new(&file_path), &mut guard)
+            .map_err(|e| e.to_string())?;
+        state.save_locked(&guard)?;
+        (guard.clone(), count)
+    };
+    tray::refresh_tray_menu(&app);
+    Ok((snapshot, imported_count))
+}
+
+#[tauri::command]
 fn update_settings(
     state: State<'_, AppState>,
-    settings: AppSettings,
+    mut settings: AppSettings,
 ) -> Result<PersistedState, String> {
+    if settings.accent_theme.trim().is_empty() {
+        settings.accent_theme = "blurple".to_string();
+    }
     let mut guard = state
         .persisted
         .lock()
@@ -322,15 +655,20 @@ async fn install_update(app: AppHandle, state: State<'_, AppState>) -> Result<()
 
 #[tauri::command]
 fn restart_after_update(app: AppHandle, state: State<'_, AppState>) {
+    state.single_instance.release();
     state.rpc.shutdown();
     app.restart();
 }
 
-pub fn run(start_minimized_cli: bool) {
+pub fn run(start_minimized_cli: bool, single_instance: SingleInstanceGuard) {
     updater::cleanup_stale_backup();
 
     let state_path = default_state_path().unwrap_or_else(|_| PathBuf::from("vibecord-state.json"));
-    let initial_persisted = load_state_from_path(&state_path).unwrap_or_else(|_| presets::default_state());
+    let (initial_persisted, migrated) = load_state_from_path_with_migration(&state_path)
+        .unwrap_or_else(|_| (presets::default_state(), false));
+    if migrated {
+        let _ = save_state_to_path(&state_path, &initial_persisted);
+    }
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -342,11 +680,25 @@ pub fn run(start_minimized_cli: bool) {
         .setup(move |app| {
             let app_handle = app.handle().clone();
             let app_handle_for_rpc = app_handle.clone();
+            let app_handle_for_logs = app_handle.clone();
+            let app_handle_for_si = app_handle.clone();
 
-            let rpc = RpcManager::new(Arc::new(move |status| {
-                let _ = app_handle_for_rpc.emit("rpc://status", &status);
-                tray::refresh_tray_menu(&app_handle_for_rpc);
-            }));
+            let rpc_logs = Arc::new(Mutex::new(VecDeque::with_capacity(MAX_RPC_LOGS)));
+            let rpc_logs_for_cb = Arc::clone(&rpc_logs);
+
+            let rpc = RpcManager::new(
+                Arc::new(move |status| {
+                    let _ = app_handle_for_rpc.emit("rpc://status", &status);
+                    tray::refresh_tray_menu(&app_handle_for_rpc);
+                }),
+                Arc::new(move |entry| {
+                    push_rpc_log(&rpc_logs_for_cb, &app_handle_for_logs, entry);
+                }),
+            );
+
+            single_instance.start_listener(move || {
+                tray::show_main_window(&app_handle_for_si);
+            });
 
             let should_auto_connect = initial_persisted.settings.auto_connect_on_launch;
             let should_auto_update = initial_persisted.settings.auto_check_updates;
@@ -358,7 +710,11 @@ pub fn run(start_minimized_cli: bool) {
                 persisted: Mutex::new(initial_persisted),
                 state_path,
                 rpc,
+                rpc_logs,
                 latest_update: Mutex::new(None),
+                last_rotation_at: Mutex::new(Instant::now()),
+                rotation_counter: AtomicU64::new(1),
+                single_instance,
             });
 
             if let Err(err) = tray::setup_tray(&app_handle) {
@@ -375,6 +731,48 @@ pub fn run(start_minimized_cli: bool) {
                 let state = app.state::<AppState>();
                 state.rpc.apply(initial_activity, true);
             }
+
+            // Background auto-rotation task
+            let rotation_handle = app_handle.clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    let Some(state) = rotation_handle.try_state::<AppState>() else {
+                        break;
+                    };
+                    let (enabled, interval_minutes) = match state.persisted.lock() {
+                        Ok(guard) => (
+                            guard.rotation.enabled,
+                            guard.rotation.interval_minutes.clamp(1, 1440),
+                        ),
+                        Err(_) => continue,
+                    };
+
+                    if !enabled {
+                        state.reset_rotation_clock();
+                        continue;
+                    }
+
+                    if !state.rpc.is_active() {
+                        continue;
+                    }
+
+                    let interval = Duration::from_secs(u64::from(interval_minutes) * 60);
+                    let is_due = state
+                        .last_rotation_at
+                        .lock()
+                        .map(|ts| ts.elapsed() >= interval)
+                        .unwrap_or(false);
+
+                    if is_due {
+                        let _ = advance_rotation_with_state(
+                            &rotation_handle,
+                            &state,
+                            "Автосмена пресета",
+                        );
+                    }
+                }
+            });
 
             // Automatic startup + periodic (every 4 hours) background update check
             let update_handle = app_handle.clone();
@@ -417,8 +815,8 @@ pub fn run(start_minimized_cli: bool) {
                 if close_to_tray {
                     api.prevent_close();
                     let _ = window.hide();
-                } else if let Some(state) = window.app_handle().try_state::<AppState>() {
-                    state.rpc.shutdown();
+                } else {
+                    shutdown_app_inner(window.app_handle());
                 }
             }
         })
@@ -426,11 +824,21 @@ pub fn run(start_minimized_cli: bool) {
             get_initial_state,
             apply_activity,
             disconnect_rpc,
+            reset_rpc_timer,
+            reconnect_rpc,
+            get_rpc_logs,
+            clear_rpc_logs,
             save_draft_activity,
             select_preset,
             save_preset,
+            toggle_favorite_preset,
+            rename_preset,
             delete_preset,
             reset_builtin_preset,
+            update_rotation,
+            trigger_rotation_next,
+            export_presets_file,
+            import_presets_file,
             update_settings,
             hide_to_tray,
             upload_local_image,
@@ -441,4 +849,94 @@ pub fn run(start_minimized_cli: bool) {
         ])
         .run(tauri::generate_context!())
         .expect("ошибка запуска приложения VibeCord");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rotation_sequential_cycles_subset_and_wraps_around() {
+        let presets = builtin_presets();
+        let rotation = RotationConfig {
+            enabled: true,
+            interval_minutes: 10,
+            shuffle: false,
+            preset_ids: vec![
+                "vibecode".to_string(),
+                "gemini_vibe".to_string(),
+                "claude_vibe".to_string(),
+            ],
+        };
+
+        assert_eq!(
+            pick_next_rotation_preset(&presets, &rotation, "vibecode", 1).as_deref(),
+            Some("gemini_vibe")
+        );
+        assert_eq!(
+            pick_next_rotation_preset(&presets, &rotation, "gemini_vibe", 2).as_deref(),
+            Some("claude_vibe")
+        );
+        assert_eq!(
+            pick_next_rotation_preset(&presets, &rotation, "claude_vibe", 3).as_deref(),
+            Some("vibecode")
+        );
+        // Active preset outside subset jumps to first element of subset
+        assert_eq!(
+            pick_next_rotation_preset(&presets, &rotation, "night_lofi", 4).as_deref(),
+            Some("vibecode")
+        );
+    }
+
+    #[test]
+    fn rotation_shuffle_never_repeats_current_preset() {
+        let presets = builtin_presets();
+        let rotation = RotationConfig {
+            enabled: true,
+            interval_minutes: 5,
+            shuffle: true,
+            preset_ids: vec![
+                "vibecode".to_string(),
+                "gemini_vibe".to_string(),
+                "claude_vibe".to_string(),
+                "night_lofi".to_string(),
+            ],
+        };
+
+        let mut picked_set = HashSet::new();
+        for seed in 0..50 {
+            let next = pick_next_rotation_preset(&presets, &rotation, "vibecode", seed)
+                .expect("next preset");
+            assert_ne!(next, "vibecode");
+            picked_set.insert(next);
+        }
+        // Across 50 seeds, all 3 other candidates should be visited
+        assert_eq!(picked_set.len(), 3);
+    }
+
+    #[test]
+    fn rotation_falls_back_to_all_presets_when_list_empty_and_handles_singleton() {
+        let presets = builtin_presets();
+        let empty_rotation = RotationConfig {
+            enabled: true,
+            interval_minutes: 15,
+            shuffle: false,
+            preset_ids: vec![],
+        };
+        assert_eq!(
+            pick_next_rotation_preset(&presets, &empty_rotation, "vibecode", 0).as_deref(),
+            Some("gemini_vibe")
+        );
+
+        let singleton_rotation = RotationConfig {
+            enabled: true,
+            interval_minutes: 15,
+            shuffle: true,
+            preset_ids: vec!["night_lofi".to_string()],
+        };
+        assert_eq!(
+            pick_next_rotation_preset(&presets, &singleton_rotation, "night_lofi", 99).as_deref(),
+            Some("night_lofi")
+        );
+    }
 }

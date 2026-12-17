@@ -1,5 +1,9 @@
 export type TimestampMode = "none" | "elapsed" | "custom_backdate" | "countdown";
 
+export type AccentTheme = "blurple" | "indigo" | "emerald" | "ember";
+
+export type PresetCategory = "ai" | "dev" | "vibe" | "custom" | string;
+
 export interface ActivityButton {
   label: string;
   url: string;
@@ -18,6 +22,8 @@ export interface ActivityConfig {
   timestamp_mode: TimestampMode;
   backdate_hours: number;
   countdown_minutes: number;
+  party_size: number; // 0 = off
+  party_max: number; // 0 = off
   buttons: ActivityButton[];
 }
 
@@ -25,7 +31,16 @@ export interface Preset {
   id: string;
   name: string;
   builtin: boolean;
+  category: PresetCategory;
+  favorite: boolean;
   activity: ActivityConfig;
+}
+
+export interface RotationConfig {
+  enabled: boolean;
+  interval_minutes: number;
+  shuffle: boolean;
+  preset_ids: string[];
 }
 
 export interface AppSettings {
@@ -33,6 +48,8 @@ export interface AppSettings {
   start_minimized: boolean;
   auto_connect_on_launch: boolean;
   auto_check_updates: boolean;
+  live_auto_apply: boolean;
+  accent_theme: AccentTheme | string;
 }
 
 export interface PersistedState {
@@ -40,6 +57,7 @@ export interface PersistedState {
   current_activity: ActivityConfig;
   presets: Preset[];
   settings: AppSettings;
+  rotation: RotationConfig;
 }
 
 export interface DiscordUser {
@@ -57,6 +75,7 @@ export type RpcConnectionStatus =
       user: DiscordUser | null;
       since_unix: number;
       client_id: string;
+      socket_path: string;
     }
   | {
       kind: "reconnecting";
@@ -67,6 +86,12 @@ export type RpcConnectionStatus =
       kind: "error";
       message: string;
     };
+
+export interface RpcLogEntry {
+  timestamp_unix: number;
+  level: "info" | "ok" | "warn" | "error" | string;
+  message: string;
+}
 
 export interface DiscordAppLookup {
   id: string;

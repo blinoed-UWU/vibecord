@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v1.0.0)"
+        description: "Release tag (e.g. v2.0.0)"
         required: true
-        default: "v1.0.0"
+        default: "v2.0.0"
 
 permissions:
   contents: write
@@ -38,6 +38,8 @@ jobs:
           cache: "npm"
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
 
       - uses: swatinem/rust-cache@v2
         with:
@@ -48,12 +50,17 @@ jobs:
           npm ci
           npm run build
 
+      - name: Run Clippy lints
+        working-directory: src-tauri
+        run: cargo clippy --all-targets -- -D warnings
+
       - name: Run Rust unit & self-updater tests
         working-directory: src-tauri
         run: cargo test
 
       - name: Build Linux release binary and .deb bundle
         run: |
+          set -euo pipefail
           npx tauri build --bundles deb
           mkdir -p release-artifacts
           cp src-tauri/target/release/vibecord release-artifacts/vibecord-linux-x86_64
@@ -62,6 +69,7 @@ jobs:
           if [ -n "$DEB_FILE" ]; then
             cp "$DEB_FILE" release-artifacts/vibecord-linux-x86_64.deb
           fi
+          ls -lh release-artifacts
 
       - uses: actions/upload-artifact@v4
         with:
@@ -100,6 +108,7 @@ jobs:
           if ($nsis) {
             Copy-Item $nsis.FullName "release-artifacts/VibeCord-setup-windows-x86_64.exe"
           }
+          Get-ChildItem release-artifacts
 
       - uses: actions/upload-artifact@v4
         with:
@@ -141,10 +150,13 @@ jobs:
 
       - name: Build macOS .app archive
         run: |
+          set -euo pipefail
           npx tauri build --target ${{ matrix.target }} --bundles app
           mkdir -p release-artifacts
-          APP_DIR=$(find src-tauri/target/${{ matrix.target }}/release/bundle/macos -maxdepth 1 -name "*.app" | head -n 1)
+          APP_DIR=$(find "src-tauri/target/${{ matrix.target }}/release/bundle/macos" -maxdepth 1 -name "*.app" | head -n 1)
+          test -n "$APP_DIR"
           tar -czf "release-artifacts/vibecord-macos-${{ matrix.arch }}.app.tar.gz" -C "$(dirname "$APP_DIR")" "$(basename "$APP_DIR")"
+          ls -lh release-artifacts
 
       - uses: actions/upload-artifact@v4
         with:
@@ -165,12 +177,15 @@ jobs:
       - name: Generate SHA-256 checksums.txt
         working-directory: all-artifacts
         run: |
-          sha256sum * > checksums.txt
+          set -euo pipefail
+          LC_ALL=C sha256sum * > ../checksums.txt
+          mv ../checksums.txt ./checksums.txt
           cat checksums.txt
 
       - name: Resolve release tag
         id: tag
         run: |
+          set -euo pipefail
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             echo "name=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
           else
@@ -183,4 +198,5 @@ jobs:
           tag_name: ${{ steps.tag.outputs.name }}
           name: "VibeCord ${{ steps.tag.outputs.name }}"
           generate_release_notes: true
+          fail_on_unmatched_files: true
           files: all-artifacts/*

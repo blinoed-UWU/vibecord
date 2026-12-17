@@ -6,6 +6,7 @@ use std::process::ExitCode;
 
 use vibecord_lib::discord_rpc::verify_live_rpc;
 use vibecord_lib::presets::builtin_presets;
+use vibecord_lib::single_instance::{self, SingleInstanceResult};
 use vibecord_lib::updater::{
     check_for_updates_from_url, download_and_install_update, releases_api_url,
 };
@@ -101,7 +102,12 @@ fn main() -> ExitCode {
         };
     }
 
+    let single_instance_guard = match single_instance::acquire() {
+        SingleInstanceResult::Primary(guard) => guard,
+        SingleInstanceResult::AlreadyRunning => return ExitCode::SUCCESS,
+    };
+
     let start_minimized = args.iter().any(|a| a == "--minimized");
-    vibecord_lib::run(start_minimized);
+    vibecord_lib::run(start_minimized, single_instance_guard);
     ExitCode::SUCCESS
 }

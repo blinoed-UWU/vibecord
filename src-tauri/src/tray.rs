@@ -4,9 +4,22 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::models::Preset;
-use crate::{apply_preset_by_id_inner, toggle_rpc_inner, AppState};
+use crate::{
+    apply_preset_by_id_inner, reset_rpc_timer_inner, shutdown_app_inner, toggle_rpc_inner,
+    trigger_rotation_next_inner, AppState,
+};
 
 pub const TRAY_ID: &str = "vibecord-tray";
+const MAX_TRAY_PRESETS: usize = 10;
+
+fn ordered_tray_presets(presets: &[Preset]) -> Vec<&Preset> {
+    presets
+        .iter()
+        .filter(|p| p.favorite)
+        .chain(presets.iter().filter(|p| !p.favorite))
+        .take(MAX_TRAY_PRESETS)
+        .collect()
+}
 
 pub fn build_tray_menu(
     app: &AppHandle,
@@ -14,10 +27,16 @@ pub fn build_tray_menu(
     active_preset_id: &str,
     presets: &[Preset],
 ) -> tauri::Result<Menu<tauri::Wry>> {
+    let active_name = presets
+        .iter()
+        .find(|p| p.id == active_preset_id)
+        .map(|p| p.name.as_str())
+        .unwrap_or("Кастомный статус");
+
     let status_label = if is_active {
-        "● Статус в Discord активен"
+        format!("● {active_name}")
     } else {
-        "○ Статус выключен"
+        format!("○ {active_name} (выкл.)")
     };
     let status_item = MenuItem::with_id(app, "tray_status_info", status_label, false, None::<&str>)?;
     let show_item = MenuItem::with_id(app, "tray_show", "Открыть VibeCord", true, None::<&str>)?;
@@ -27,11 +46,27 @@ pub fn build_tray_menu(
         "Включить статус"
     };
     let toggle_item = MenuItem::with_id(app, "tray_toggle", toggle_label, true, None::<&str>)?;
+    let reset_timer_item = MenuItem::with_id(
+        app,
+        "tray_reset_timer",
+        "Сбросить таймер",
+        is_active,
+        None::<&str>,
+    )?;
+    let next_preset_item = MenuItem::with_id(
+        app,
+        "tray_next_preset",
+        "Следующий пресет",
+        !presets.is_empty(),
+        None::<&str>,
+    )?;
 
     let preset_submenu = Submenu::with_id(app, "tray_presets_menu", "Быстрый пресет", true)?;
-    for preset in presets {
+    for preset in ordered_tray_presets(presets) {
         let prefix = if preset.id == active_preset_id {
             "✓ "
+        } else if preset.favorite {
+            "★ "
         } else {
             "   "
         };
@@ -55,9 +90,11 @@ pub fn build_tray_menu(
             &sep1,
             &show_item,
             &toggle_item,
+            &reset_timer_item,
+            &next_preset_item,
             &preset_submenu,
-            &update_item,
             &sep2,
+            &update_item,
             &quit_item,
         ],
     )
@@ -73,14 +110,20 @@ pub fn refresh_tray_menu(app: &AppHandle) {
         Err(_) => return,
     };
 
+    let active_name = presets
+        .iter()
+        .find(|p| p.id == active_id)
+        .map(|p| p.name.as_str())
+        .unwrap_or("Кастомный статус");
+
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
         if let Ok(menu) = build_tray_menu(app, is_active, &active_id, &presets) {
             let _ = tray.set_menu(Some(menu));
         }
         let tooltip = if is_active {
-            "VibeCord — статус активен"
+            format!("VibeCord — {active_name}")
         } else {
-            "VibeCord — статус выключен"
+            "VibeCord — статус выключен".to_string()
         };
         let _ = tray.set_tooltip(Some(tooltip));
     }
@@ -116,13 +159,15 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                 show_main_window(app);
             } else if id == "tray_toggle" {
                 toggle_rpc_inner(app);
+            } else if id == "tray_reset_timer" {
+                reset_rpc_timer_inner(app);
+            } else if id == "tray_next_preset" {
+                trigger_rotation_next_inner(app);
             } else if id == "tray_updates" {
                 show_main_window(app);
                 let _ = app.emit("app://open-updater", ());
             } else if id == "tray_quit" {
-                if let Some(state) = app.try_state::<AppState>() {
-                    state.rpc.shutdown();
-                }
+                shutdown_app_inner(app);
                 app.exit(0);
             } else if let Some(preset_id) = id.strip_prefix("tray_preset::") {
                 apply_preset_by_id_inner(app, preset_id);

@@ -39,6 +39,12 @@ pub struct ActivityConfig {
     pub countdown_minutes: u32,
     #[serde(default)]
     pub buttons: Vec<ActivityButton>,
+    /// Current party size (0 = disabled)
+    #[serde(default)]
+    pub party_size: u32,
+    /// Maximum party size (0 = disabled)
+    #[serde(default)]
+    pub party_max: u32,
 }
 
 fn default_backdate_hours() -> u32 {
@@ -49,12 +55,51 @@ fn default_countdown_minutes() -> u32 {
     60
 }
 
+fn default_preset_category() -> String {
+    "custom".to_string()
+}
+
+fn default_rotation_interval() -> u32 {
+    15
+}
+
+fn default_accent_theme() -> String {
+    "blurple".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Preset {
     pub id: String,
     pub name: String,
     pub builtin: bool,
+    #[serde(default = "default_preset_category")]
+    pub category: String,
+    #[serde(default)]
+    pub favorite: bool,
     pub activity: ActivityConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RotationConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_rotation_interval")]
+    pub interval_minutes: u32,
+    #[serde(default)]
+    pub shuffle: bool,
+    #[serde(default)]
+    pub preset_ids: Vec<String>,
+}
+
+impl Default for RotationConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            interval_minutes: default_rotation_interval(),
+            shuffle: false,
+            preset_ids: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -63,6 +108,10 @@ pub struct AppSettings {
     pub start_minimized: bool,
     pub auto_connect_on_launch: bool,
     pub auto_check_updates: bool,
+    #[serde(default)]
+    pub live_auto_apply: bool,
+    #[serde(default = "default_accent_theme")]
+    pub accent_theme: String,
 }
 
 impl Default for AppSettings {
@@ -72,6 +121,8 @@ impl Default for AppSettings {
             start_minimized: false,
             auto_connect_on_launch: true,
             auto_check_updates: true,
+            live_auto_apply: false,
+            accent_theme: default_accent_theme(),
         }
     }
 }
@@ -82,6 +133,8 @@ pub struct PersistedState {
     pub current_activity: ActivityConfig,
     pub presets: Vec<Preset>,
     pub settings: AppSettings,
+    #[serde(default)]
+    pub rotation: RotationConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -102,6 +155,7 @@ pub enum RpcConnectionStatus {
         user: Option<DiscordUser>,
         since_unix: u64,
         client_id: String,
+        socket_path: String,
     },
     Reconnecting {
         attempt: u32,
@@ -110,6 +164,13 @@ pub enum RpcConnectionStatus {
     Error {
         message: String,
     },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RpcLogEntry {
+    pub timestamp_unix: u64,
+    pub level: String,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

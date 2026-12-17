@@ -8,7 +8,9 @@ use serde_json::{json, Value};
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::models::{ActivityConfig, DiscordUser, RpcConnectionStatus, TimestampMode};
+use crate::models::{
+    ActivityConfig, DiscordUser, RpcConnectionStatus, RpcLogEntry, TimestampMode,
+};
 
 const OPCODE_HANDSHAKE: u32 = 0;
 const OPCODE_FRAME: u32 = 1;
@@ -193,6 +195,17 @@ pub fn build_activity_json(
         }
     }
 
+    // Party size (only when party_size > 0 and party_max >= party_size)
+    if cfg.party_size > 0 && cfg.party_max >= cfg.party_size {
+        activity.insert(
+            "party".to_string(),
+            json!({
+                "id": "vibecord-party",
+                "size": [cfg.party_size, cfg.party_max],
+            }),
+        );
+    }
+
     // Buttons (max 2 valid buttons with http/https URLs)
     let buttons: Vec<Value> = cfg
         .buttons
@@ -249,7 +262,7 @@ fn extract_discord_error(payload: &Value) -> Option<String> {
     None
 }
 
-fn unix_now() -> u64 {
+pub(crate) fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -612,11 +625,16 @@ enum RpcCommand {
         config: Box<ActivityConfig>,
         reset_timer: bool,
     },
+    ResetTimer,
+    ForceReconnect {
+        fallback_config: Option<Box<ActivityConfig>>,
+    },
     Disconnect,
     Shutdown,
 }
 
-type StatusCallback = Arc<dyn Fn(RpcConnectionStatus) + Send + Sync>;
+pub type StatusCallback = Arc<dyn Fn(RpcConnectionStatus) + Send + Sync>;
+pub type LogCallback = Arc<dyn Fn(RpcLogEntry) + Send + Sync>;
 
 pub struct RpcManager {
     tx: Sender<RpcCommand>,
@@ -625,14 +643,14 @@ pub struct RpcManager {
 }
 
 impl RpcManager {
-    pub fn new(on_status: StatusCallback) -> Self {
+    pub fn new(on_status: StatusCallback, on_log: LogCallback) -> Self {
         let (tx, rx) = mpsc::channel();
         let status = Arc::new(Mutex::new(RpcConnectionStatus::Idle));
         let status_clone = Arc::clone(&status);
 
         let worker = thread::Builder::new()
             .name("vibecord-rpc-supervisor".to_string())
-            .spawn(move || supervisor_loop(rx, status_clone, on_status))
+            .spawn(move || supervisor_loop(rx, status_clone, on_status, on_log))
             .ok();
 
         Self {
@@ -646,6 +664,16 @@ impl RpcManager {
         let _ = self.tx.send(RpcCommand::Apply {
             config: Box::new(config),
             reset_timer,
+        });
+    }
+
+    pub fn reset_timer(&self) {
+        let _ = self.tx.send(RpcCommand::ResetTimer);
+    }
+
+    pub fn force_reconnect(&self, fallback_config: Option<ActivityConfig>) {
+        let _ = self.tx.send(RpcCommand::ForceReconnect {
+            fallback_config: fallback_config.map(Box::new),
         });
     }
 
@@ -674,34 +702,171 @@ impl RpcManager {
     }
 }
 
-fn update_status(
-    slot: &Arc<Mutex<RpcConnectionStatus>>,
-    cb: &StatusCallback,
-    next: RpcConnectionStatus,
-) {
-    if let Ok(mut guard) = slot.lock() {
-        if *guard == next {
-            return;
-        }
-        *guard = next.clone();
+struct SupervisorState {
+    session: Option<DiscordSession>,
+    desired: Option<ActivityConfig>,
+    session_start: u64,
+    reconnect_attempt: u32,
+    last_logged_error: Option<String>,
+    status: Arc<Mutex<RpcConnectionStatus>>,
+    on_status: StatusCallback,
+    on_log: LogCallback,
+}
+
+impl SupervisorState {
+    fn emit_log(&self, level: &str, message: impl Into<String>) {
+        (self.on_log)(RpcLogEntry {
+            timestamp_unix: unix_now(),
+            level: level.to_string(),
+            message: message.into(),
+        });
     }
-    cb(next);
+
+    fn update_status(&self, next: RpcConnectionStatus) {
+        if let Ok(mut guard) = self.status.lock() {
+            if *guard == next {
+                return;
+            }
+            *guard = next.clone();
+        }
+        (self.on_status)(next);
+    }
+
+    fn log_reconnect_error(&mut self, err_msg: &str) {
+        let changed = self.last_logged_error.as_deref() != Some(err_msg);
+        if changed || self.reconnect_attempt <= 3 || self.reconnect_attempt.is_multiple_of(10) {
+            self.last_logged_error = Some(err_msg.to_string());
+            self.emit_log(
+                "warn",
+                format!(
+                    "Ожидание Discord IPC (попытка #{}): {err_msg}",
+                    self.reconnect_attempt
+                ),
+            );
+        }
+    }
+
+    fn try_connect_and_apply(&mut self, cfg: &ActivityConfig) {
+        let mut just_connected = false;
+        if self.session.is_none() {
+            match DiscordSession::connect(&cfg.client_id) {
+                Ok(s) => {
+                    let socket_path = s.socket.path().to_string();
+                    let user_label = s
+                        .user
+                        .as_ref()
+                        .map(|u| u.global_name.as_deref().unwrap_or(&u.username).to_string())
+                        .unwrap_or_else(|| "неизвестно".to_string());
+                    self.emit_log(
+                        "ok",
+                        format!(
+                            "Подключено к Discord IPC: {socket_path} (аккаунт: {user_label}, App ID: {})",
+                            s.client_id
+                        ),
+                    );
+                    self.session = Some(s);
+                    self.last_logged_error = None;
+                    just_connected = true;
+                }
+                Err(RpcError::InvalidClientId) => {
+                    let msg = RpcError::InvalidClientId.to_string();
+                    self.emit_log("error", format!("Ошибка Client ID: {msg}"));
+                    self.update_status(RpcConnectionStatus::Error { message: msg });
+                    return;
+                }
+                Err(err) => {
+                    let err_msg = err.to_string();
+                    self.reconnect_attempt = self.reconnect_attempt.saturating_add(1);
+                    self.log_reconnect_error(&err_msg);
+                    self.update_status(RpcConnectionStatus::Reconnecting {
+                        attempt: self.reconnect_attempt,
+                        last_error: err_msg,
+                    });
+                    return;
+                }
+            }
+        }
+
+        let set_result = self
+            .session
+            .as_mut()
+            .map(|active| active.set_activity(cfg, self.session_start));
+
+        if let Some(result) = set_result {
+            match result {
+                Ok((_, used_sdt)) => {
+                    self.reconnect_attempt = 0;
+                    self.last_logged_error = None;
+                    if !used_sdt {
+                        self.emit_log(
+                            "warn",
+                            "Discord не принял status_display_type — применен режим совместимости",
+                        );
+                    }
+                    let summary = sanitize_discord_text(&cfg.details, 64)
+                        .or_else(|| sanitize_discord_text(&cfg.state, 64))
+                        .unwrap_or_else(|| "без заголовка".to_string());
+                    if just_connected {
+                        self.emit_log(
+                            "ok",
+                            format!("Статус опубликован в Discord: «{summary}»"),
+                        );
+                    } else {
+                        self.emit_log(
+                            "info",
+                            format!("Статус обновлен в Discord: «{summary}»"),
+                        );
+                    }
+
+                    if let Some(active) = self.session.as_ref() {
+                        self.update_status(RpcConnectionStatus::Connected {
+                            user: active.user.clone(),
+                            since_unix: self.session_start,
+                            client_id: active.client_id.clone(),
+                            socket_path: active.socket.path().to_string(),
+                        });
+                    }
+                }
+                Err(RpcError::DiscordRejected(msg)) => {
+                    self.emit_log("error", format!("Discord отклонил статус: {msg}"));
+                    self.update_status(RpcConnectionStatus::Error { message: msg });
+                }
+                Err(err) => {
+                    let err_msg = err.to_string();
+                    self.session = None;
+                    self.reconnect_attempt = self.reconnect_attempt.saturating_add(1);
+                    self.log_reconnect_error(&err_msg);
+                    self.update_status(RpcConnectionStatus::Reconnecting {
+                        attempt: self.reconnect_attempt,
+                        last_error: err_msg,
+                    });
+                }
+            }
+        }
+    }
 }
 
 fn supervisor_loop(
     rx: Receiver<RpcCommand>,
     status: Arc<Mutex<RpcConnectionStatus>>,
     on_status: StatusCallback,
+    on_log: LogCallback,
 ) {
-    let mut session: Option<DiscordSession> = None;
-    let mut desired: Option<ActivityConfig> = None;
-    let mut session_start: u64 = unix_now();
-    let mut reconnect_attempt: u32 = 0;
+    let mut ctx = SupervisorState {
+        session: None,
+        desired: None,
+        session_start: unix_now(),
+        reconnect_attempt: 0,
+        last_logged_error: None,
+        status,
+        on_status,
+        on_log,
+    };
 
     loop {
-        let poll_timeout = if session.is_some() {
+        let poll_timeout = if ctx.session.is_some() {
             Duration::from_secs(2)
-        } else if desired.is_some() {
+        } else if ctx.desired.is_some() {
             Duration::from_secs(4)
         } else {
             Duration::from_secs(30)
@@ -713,144 +878,93 @@ fn supervisor_loop(
                 reset_timer,
             }) => {
                 let config = *config;
-                if reset_timer || desired.is_none() {
-                    session_start = unix_now();
+                if reset_timer || ctx.desired.is_none() {
+                    ctx.session_start = unix_now();
                 }
-                reconnect_attempt = 0;
-                desired = Some(config.clone());
+                ctx.reconnect_attempt = 0;
+                ctx.desired = Some(config.clone());
 
                 // Re-handshake if client_id changed
-                let needs_reconnect = match &session {
+                let needs_reconnect = match &ctx.session {
                     Some(s) => s.client_id != config.client_id.trim(),
                     None => true,
                 };
                 if needs_reconnect {
-                    if let Some(mut old) = session.take() {
+                    if let Some(mut old) = ctx.session.take() {
                         let _ = old.clear_activity();
                     }
-                    update_status(&status, &on_status, RpcConnectionStatus::Connecting);
+                    ctx.emit_log(
+                        "info",
+                        format!("Подключение к Discord IPC (App ID: {})...", config.client_id.trim()),
+                    );
+                    ctx.update_status(RpcConnectionStatus::Connecting);
                 }
 
-                try_connect_and_apply(
-                    &mut session,
-                    &config,
-                    session_start,
-                    &mut reconnect_attempt,
-                    &status,
-                    &on_status,
-                );
+                ctx.try_connect_and_apply(&config);
+            }
+            Ok(RpcCommand::ResetTimer) => {
+                ctx.session_start = unix_now();
+                ctx.emit_log("info", "Таймер статуса сброшен на 00:00");
+                if let Some(cfg) = ctx.desired.clone() {
+                    ctx.try_connect_and_apply(&cfg);
+                }
+            }
+            Ok(RpcCommand::ForceReconnect { fallback_config }) => {
+                ctx.emit_log("info", "Принудительное переподключение к Discord IPC...");
+                ctx.session = None;
+                ctx.reconnect_attempt = 0;
+                ctx.last_logged_error = None;
+
+                if ctx.desired.is_none() {
+                    if let Some(fallback) = fallback_config {
+                        ctx.session_start = unix_now();
+                        ctx.desired = Some(*fallback);
+                    }
+                }
+
+                if let Some(cfg) = ctx.desired.clone() {
+                    ctx.update_status(RpcConnectionStatus::Connecting);
+                    ctx.try_connect_and_apply(&cfg);
+                } else {
+                    ctx.update_status(RpcConnectionStatus::Idle);
+                }
             }
             Ok(RpcCommand::Disconnect) => {
-                desired = None;
-                reconnect_attempt = 0;
-                if let Some(mut active) = session.take() {
+                ctx.desired = None;
+                ctx.reconnect_attempt = 0;
+                ctx.last_logged_error = None;
+                if let Some(mut active) = ctx.session.take() {
                     let _ = active.clear_activity();
                 }
-                update_status(&status, &on_status, RpcConnectionStatus::Idle);
+                ctx.emit_log("info", "Статус Discord Rich Presence отключен");
+                ctx.update_status(RpcConnectionStatus::Idle);
             }
             Ok(RpcCommand::Shutdown) | Err(RecvTimeoutError::Disconnected) => {
-                if let Some(mut active) = session.take() {
+                if let Some(mut active) = ctx.session.take() {
                     let _ = active.clear_activity();
                 }
                 break;
             }
             Err(RecvTimeoutError::Timeout) => {
-                if let Some(ref cfg) = desired {
-                    if let Some(ref mut active) = session {
+                if let Some(cfg) = ctx.desired.clone() {
+                    if let Some(ref mut active) = ctx.session {
                         if let Err(err) = active.poll_health() {
-                            session = None;
-                            reconnect_attempt = reconnect_attempt.saturating_add(1);
-                            update_status(
-                                &status,
-                                &on_status,
-                                RpcConnectionStatus::Reconnecting {
-                                    attempt: reconnect_attempt,
-                                    last_error: err.to_string(),
-                                },
+                            let err_msg = err.to_string();
+                            ctx.session = None;
+                            ctx.reconnect_attempt = ctx.reconnect_attempt.saturating_add(1);
+                            ctx.emit_log(
+                                "warn",
+                                format!("Соединение с Discord IPC прервано: {err_msg}"),
                             );
+                            ctx.update_status(RpcConnectionStatus::Reconnecting {
+                                attempt: ctx.reconnect_attempt,
+                                last_error: err_msg,
+                            });
                         }
                     } else {
-                        try_connect_and_apply(
-                            &mut session,
-                            cfg,
-                            session_start,
-                            &mut reconnect_attempt,
-                            &status,
-                            &on_status,
-                        );
+                        ctx.try_connect_and_apply(&cfg);
                     }
                 }
-            }
-        }
-    }
-}
-
-fn try_connect_and_apply(
-    session: &mut Option<DiscordSession>,
-    cfg: &ActivityConfig,
-    session_start: u64,
-    reconnect_attempt: &mut u32,
-    status: &Arc<Mutex<RpcConnectionStatus>>,
-    on_status: &StatusCallback,
-) {
-    if session.is_none() {
-        match DiscordSession::connect(&cfg.client_id) {
-            Ok(s) => {
-                *session = Some(s);
-            }
-            Err(RpcError::InvalidClientId) => {
-                update_status(
-                    status,
-                    on_status,
-                    RpcConnectionStatus::Error {
-                        message: RpcError::InvalidClientId.to_string(),
-                    },
-                );
-                return;
-            }
-            Err(err) => {
-                *reconnect_attempt = reconnect_attempt.saturating_add(1);
-                update_status(
-                    status,
-                    on_status,
-                    RpcConnectionStatus::Reconnecting {
-                        attempt: *reconnect_attempt,
-                        last_error: err.to_string(),
-                    },
-                );
-                return;
-            }
-        }
-    }
-
-    if let Some(active) = session.as_mut() {
-        match active.set_activity(cfg, session_start) {
-            Ok(_) => {
-                *reconnect_attempt = 0;
-                update_status(
-                    status,
-                    on_status,
-                    RpcConnectionStatus::Connected {
-                        user: active.user.clone(),
-                        since_unix: session_start,
-                        client_id: active.client_id.clone(),
-                    },
-                );
-            }
-            Err(RpcError::DiscordRejected(msg)) => {
-                update_status(status, on_status, RpcConnectionStatus::Error { message: msg });
-            }
-            Err(err) => {
-                *session = None;
-                *reconnect_attempt = reconnect_attempt.saturating_add(1);
-                update_status(
-                    status,
-                    on_status,
-                    RpcConnectionStatus::Reconnecting {
-                        attempt: *reconnect_attempt,
-                        last_error: err.to_string(),
-                    },
-                );
             }
         }
     }
@@ -939,5 +1053,35 @@ mod tests {
         assert!(validate_client_id("1102935778570547282").is_ok());
         assert!(validate_client_id("abc").is_err());
         assert!(validate_client_id("12345").is_err());
+    }
+
+    #[test]
+    fn build_activity_serializes_party_when_valid_and_omits_when_invalid() {
+        let mut cfg = builtin_presets()[0].activity.clone();
+
+        // Disabled (0 / 0)
+        cfg.party_size = 0;
+        cfg.party_max = 0;
+        let v_disabled = build_activity_json(&cfg, 1_700_000_000, 1_700_000_010, true, false);
+        assert!(v_disabled.get("party").is_none());
+
+        // Invalid (max < size)
+        cfg.party_size = 5;
+        cfg.party_max = 2;
+        let v_invalid = build_activity_json(&cfg, 1_700_000_000, 1_700_000_010, true, false);
+        assert!(v_invalid.get("party").is_none());
+
+        // Valid (1 of 5)
+        cfg.party_size = 1;
+        cfg.party_max = 5;
+        let v_valid = build_activity_json(&cfg, 1_700_000_000, 1_700_000_010, true, false);
+        assert_eq!(v_valid["party"]["id"], "vibecord-party");
+        assert_eq!(v_valid["party"]["size"], json!([1, 5]));
+
+        // Boundary (size == max)
+        cfg.party_size = 4;
+        cfg.party_max = 4;
+        let v_full = build_activity_json(&cfg, 1_700_000_000, 1_700_000_010, true, false);
+        assert_eq!(v_full["party"]["size"], json!([4, 4]));
     }
 }

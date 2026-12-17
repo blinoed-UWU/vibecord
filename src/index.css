@@ -1,20 +1,76 @@
 @import "tailwindcss";
 
-:root {
-  --vc-canvas: #111318;
-  --vc-panel: #181b22;
-  --vc-panel-elevated: #1e222b;
-  --vc-card-ink: #0d0e12;
-  --vc-border: #252a34;
-  --vc-border-strong: #323948;
+:root,
+:root[data-accent="blurple"] {
+  --vc-canvas: #0f1116;
+  --vc-header: #13161d;
+  --vc-panel: #161921;
+  --vc-panel-elevated: #1d212c;
+  --vc-input: #0e1015;
+  --vc-card-ink: #0b0d12;
+  --vc-border: #252a36;
+  --vc-border-strong: #353d4f;
+
   --vc-accent: #5865f2;
-  --vc-accent-hover: #4752c4;
+  --vc-accent-btn: #5865f2;
+  --vc-accent-btn-hover: #4752c4;
+  --vc-accent-on: #ffffff;
+  --vc-accent-soft: rgba(88, 101, 242, 0.16);
+  --vc-accent-soft-hover: rgba(88, 101, 242, 0.24);
+  --vc-accent-border: rgba(88, 101, 242, 0.55);
+  --vc-accent-text: #c9d0ff;
+  --vc-accent-banner-a: rgba(88, 101, 242, 0.32);
+  --vc-accent-banner-b: rgba(31, 39, 77, 0.55);
+  --vc-focus-ring: #9aa6ff;
+
   --vc-emerald: #23a55a;
   --vc-amber: #f0b232;
   --vc-crimson: #ed4245;
   --vc-text: #f2f4f8;
-  --vc-text-muted: #9aa2b2;
-  --vc-text-dim: #6f788a;
+  --vc-text-muted: #a1aabb;
+  --vc-text-dim: #8a94a8;
+}
+
+:root[data-accent="indigo"] {
+  --vc-accent: #6366f1;
+  --vc-accent-btn: #5255e5;
+  --vc-accent-btn-hover: #4447cf;
+  --vc-accent-on: #ffffff;
+  --vc-accent-soft: rgba(99, 102, 241, 0.16);
+  --vc-accent-soft-hover: rgba(99, 102, 241, 0.25);
+  --vc-accent-border: rgba(99, 102, 241, 0.55);
+  --vc-accent-text: #ccceff;
+  --vc-accent-banner-a: rgba(99, 102, 241, 0.34);
+  --vc-accent-banner-b: rgba(39, 36, 84, 0.55);
+  --vc-focus-ring: #a8abff;
+}
+
+:root[data-accent="emerald"] {
+  --vc-accent: #23a55a;
+  --vc-accent-btn: #23a55a;
+  --vc-accent-btn-hover: #1e9450;
+  --vc-accent-on: #06140b;
+  --vc-accent-soft: rgba(35, 165, 90, 0.15);
+  --vc-accent-soft-hover: rgba(35, 165, 90, 0.23);
+  --vc-accent-border: rgba(35, 165, 90, 0.55);
+  --vc-accent-text: #9df0be;
+  --vc-accent-banner-a: rgba(35, 165, 90, 0.30);
+  --vc-accent-banner-b: rgba(16, 56, 36, 0.58);
+  --vc-focus-ring: #6ce59e;
+}
+
+:root[data-accent="ember"] {
+  --vc-accent: #e07a5f;
+  --vc-accent-btn: #e07a5f;
+  --vc-accent-btn-hover: #d1694e;
+  --vc-accent-on: #190b07;
+  --vc-accent-soft: rgba(224, 122, 95, 0.16);
+  --vc-accent-soft-hover: rgba(224, 122, 95, 0.24);
+  --vc-accent-border: rgba(224, 122, 95, 0.55);
+  --vc-accent-text: #ffc4b5;
+  --vc-accent-banner-a: rgba(224, 122, 95, 0.32);
+  --vc-accent-banner-b: rgba(77, 36, 28, 0.58);
+  --vc-focus-ring: #f5a692;
 }
 
 * {
@@ -40,21 +96,71 @@ body,
   line-height: 1.45;
 }
 
+::selection {
+  background-color: var(--vc-accent-soft-hover);
+  color: #ffffff;
+}
+
 .font-mono-num {
   font-family: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, monospace;
   font-variant-numeric: tabular-nums;
 }
 
+/* Accent-aware utility classes for clean Tailwind v4 integration */
+.vc-btn-primary {
+  background-color: var(--vc-accent-btn);
+  color: var(--vc-accent-on);
+}
+
+.vc-btn-primary:hover:not(:disabled) {
+  background-color: var(--vc-accent-btn-hover);
+}
+
+.vc-pill-active {
+  border-color: var(--vc-accent-border);
+  background-color: var(--vc-accent-soft);
+  color: var(--vc-accent-text);
+}
+
+.vc-pill-active:hover:not(:disabled) {
+  background-color: var(--vc-accent-soft-hover);
+}
+
+.vc-input {
+  border: 1px solid var(--vc-border);
+  background-color: var(--vc-input);
+  color: var(--vc-text);
+  transition: border-color 140ms ease;
+}
+
+.vc-input::placeholder {
+  color: var(--vc-text-dim);
+}
+
+.vc-input:focus {
+  border-color: var(--vc-accent);
+  outline: none;
+}
+
+.vc-discord-banner {
+  background: linear-gradient(
+    135deg,
+    var(--vc-accent-banner-a) 0%,
+    var(--vc-accent-banner-b) 55%,
+    rgba(13, 15, 22, 0.96) 100%
+  );
+}
+
 /* Accessible high-contrast focus indicator (WCAG 2.2 SC 2.4.11) */
 :focus-visible {
-  outline: 2px solid #8ea1ff;
+  outline: 2px solid var(--vc-focus-ring);
   outline-offset: 2px;
 }
 
 /* Subtle custom scrollbars for studio panels */
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
 }
 
 ::-webkit-scrollbar-track {
@@ -67,7 +173,7 @@ body,
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #3d4558;
+  background: #3e475c;
 }
 
 @media (prefers-reduced-motion: reduce) {
