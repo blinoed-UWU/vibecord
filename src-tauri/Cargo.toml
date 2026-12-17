@@ -1,11 +1,15 @@
 [package]
 name = "vibecord"
-version = "1.0.0"
+version = "1.1.0"
 description = "Кроссплатформенное приложение для кастомного статуса и картинок в Discord Rich Presence"
 authors = ["blinoed-UWU"]
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/blinoed-UWU/vibecord"
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
 
 [lib]
 name = "vibecord_lib"

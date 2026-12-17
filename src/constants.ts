@@ -9,7 +9,9 @@ export interface KnownDiscordApp {
 
 export const KNOWN_DISCORD_APPS: KnownDiscordApp[] = [
   { id: "1102935778570547282", name: "ChatGPT", hint: "Идеально для вайбкодинга" },
-  { id: "1326893434073776181", name: "Claude Presence", hint: "Промпт-дебаггинг" },
+  { id: "1412019269562269769", name: "Google AI Studio (Gemini)", hint: "Контекст 2M токенов" },
+  { id: "1209550314987061258", name: "Gemini Web", hint: "Чат с Gemini" },
+  { id: "1326893434073776181", name: "Claude Presence", hint: "Промпт-дебаггинг и рефакторинг" },
   { id: "383226320970055681", name: "Visual Studio Code", hint: "Разработка и архитектура" },
   { id: "607587875122446359", name: "GitHub", hint: "Деплой и пулл-реквесты" },
   { id: "610123745033584651", name: "Stack Overflow", hint: "Поиск ответов из 2011 года" },
@@ -27,9 +29,23 @@ export interface GalleryItem {
 export const BUILTIN_GALLERY: GalleryItem[] = [
   {
     id: "vibecode",
-    title: "Вайбкожу",
+    title: "Вайбкожу (ChatGPT)",
     remoteUrl: `${PRESET_BASE_URL}/vibecode.png`,
     localPreview: "/presets/vibecode.png",
+    kind: "large",
+  },
+  {
+    id: "gemini",
+    title: "Вайбкожу (Gemini)",
+    remoteUrl: `${PRESET_BASE_URL}/gemini.png`,
+    localPreview: "/presets/gemini.png",
+    kind: "large",
+  },
+  {
+    id: "claude",
+    title: "Вайбкожу (Claude)",
+    remoteUrl: `${PRESET_BASE_URL}/claude.png`,
+    localPreview: "/presets/claude.png",
     kind: "large",
   },
   {

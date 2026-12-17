@@ -49,11 +49,30 @@ pub fn save_state_to_path(path: &Path, state: &PersistedState) -> Result<()> {
 
 pub fn merge_missing_builtins(state: &mut PersistedState) {
     let builtins = builtin_presets();
+    let existing = std::mem::take(&mut state.presets);
+
+    // Keep built-ins in canonical order (ChatGPT, Gemini, Claude, ...) while preserving user edits
+    let mut ordered = Vec::with_capacity(builtins.len() + existing.len());
     for builtin in builtins {
-        if !state.presets.iter().any(|p| p.id == builtin.id) {
-            state.presets.push(builtin);
+        if let Some(mut saved) = existing.iter().find(|p| p.id == builtin.id).cloned() {
+            // Migrate unmodified v1.0.0 label "Вайбкожу" -> "Вайбкожу (ChatGPT)" for clarity next to Gemini & Claude
+            if saved.builtin && saved.id == "vibecode" && saved.name == "Вайбкожу" {
+                saved.name = builtin.name;
+            }
+            ordered.push(saved);
+        } else {
+            ordered.push(builtin);
         }
     }
+
+    // Append custom user presets after built-ins
+    for preset in existing {
+        if !ordered.iter().any(|p| p.id == preset.id) {
+            ordered.push(preset);
+        }
+    }
+
+    state.presets = ordered;
     if state.presets.is_empty() {
         state.presets = builtin_presets();
     }
@@ -78,8 +97,10 @@ mod tests {
         let path = dir.path().join("state.json");
         let state = load_state_from_path(&path).expect("load default");
         assert_eq!(state.active_preset_id, "vibecode");
-        assert_eq!(state.presets[0].name, "Вайбкожу");
-        assert!(state.presets.len() >= 6);
+        assert_eq!(state.presets[0].name, "Вайбкожу (ChatGPT)");
+        assert_eq!(state.presets[1].id, "gemini_vibe");
+        assert_eq!(state.presets[2].id, "claude_vibe");
+        assert_eq!(state.presets.len(), 8);
     }
 
     #[test]
@@ -88,7 +109,7 @@ mod tests {
         let path = dir.path().join("nested").join("state.json");
 
         let mut custom_state = default_state();
-        // Keep only a single custom preset to verify merge restores built-ins
+        // Keep only a single custom preset to verify merge restores built-ins in canonical order
         custom_state.presets = vec![Preset {
             id: "my_custom".to_string(),
             name: "Мой статус".to_string(),
@@ -115,9 +136,11 @@ mod tests {
         let reloaded = load_state_from_path(&path).expect("reload state");
 
         assert_eq!(reloaded.active_preset_id, "my_custom");
+        assert_eq!(reloaded.presets[0].id, "vibecode");
+        assert_eq!(reloaded.presets[1].id, "gemini_vibe");
+        assert_eq!(reloaded.presets[2].id, "claude_vibe");
         assert!(reloaded.presets.iter().any(|p| p.id == "my_custom"));
-        assert!(reloaded.presets.iter().any(|p| p.id == "vibecode"));
         assert!(reloaded.presets.iter().any(|p| p.id == "bugfix"));
-        assert_eq!(reloaded.presets.len(), 7);
+        assert_eq!(reloaded.presets.len(), 9);
     }
 }

@@ -4,6 +4,8 @@ pub const PRESET_BASE_URL: &str =
     "https://raw.githubusercontent.com/blinoed-UWU/vibecord/main/assets/presets";
 
 pub const DEFAULT_CHATGPT_APP_ID: &str = "1102935778570547282";
+pub const DEFAULT_GEMINI_AISTUDIO_APP_ID: &str = "1412019269562269769";
+pub const DEFAULT_GEMINI_WEB_APP_ID: &str = "1209550314987061258";
 pub const DEFAULT_CLAUDE_APP_ID: &str = "1326893434073776181";
 pub const DEFAULT_VSCODE_APP_ID: &str = "383226320970055681";
 pub const DEFAULT_GITHUB_APP_ID: &str = "607587875122446359";
@@ -14,7 +16,7 @@ pub fn builtin_presets() -> Vec<Preset> {
     vec![
         Preset {
             id: "vibecode".to_string(),
-            name: "Вайбкожу".to_string(),
+            name: "Вайбкожу (ChatGPT)".to_string(),
             builtin: true,
             activity: ActivityConfig {
                 client_id: DEFAULT_CHATGPT_APP_ID.to_string(),
@@ -23,11 +25,57 @@ pub fn builtin_presets() -> Vec<Preset> {
                 details: "Вайбкожу".to_string(),
                 state: "Занимаюсь максимально тяжелой деятельностью по написанию \"сделай красиво\" в чат гпт".to_string(),
                 large_image: format!("{PRESET_BASE_URL}/vibecode.png"),
-                large_text: "Senior Prompt Architect".to_string(),
+                large_text: "Senior ChatGPT Prompt Architect".to_string(),
                 small_image: format!("{PRESET_BASE_URL}/badge_fire.png"),
                 small_text: "Ctrl+C -> Ctrl+V -> Прод".to_string(),
                 timestamp_mode: TimestampMode::Elapsed,
                 backdate_hours: 4,
+                countdown_minutes: 60,
+                buttons: vec![ActivityButton {
+                    label: "Сделано в VibeCord".to_string(),
+                    url: "https://github.com/blinoed-UWU/vibecord".to_string(),
+                }],
+            },
+        },
+        Preset {
+            id: "gemini_vibe".to_string(),
+            name: "Вайбкожу (Gemini)".to_string(),
+            builtin: true,
+            activity: ActivityConfig {
+                client_id: DEFAULT_GEMINI_AISTUDIO_APP_ID.to_string(),
+                activity_type: 0,
+                status_display_type: 2,
+                details: "Вайбкожу в Gemini".to_string(),
+                state: "Залил весь проект на 2 миллиона токенов в контекст и пишу «сделай чтобы работало»".to_string(),
+                large_image: format!("{PRESET_BASE_URL}/gemini.png"),
+                large_text: "Контекст: 2 000 000 токенов".to_string(),
+                small_image: format!("{PRESET_BASE_URL}/badge_fire.png"),
+                small_text: "Google Gemini".to_string(),
+                timestamp_mode: TimestampMode::Elapsed,
+                backdate_hours: 3,
+                countdown_minutes: 60,
+                buttons: vec![ActivityButton {
+                    label: "Сделано в VibeCord".to_string(),
+                    url: "https://github.com/blinoed-UWU/vibecord".to_string(),
+                }],
+            },
+        },
+        Preset {
+            id: "claude_vibe".to_string(),
+            name: "Вайбкожу (Claude)".to_string(),
+            builtin: true,
+            activity: ActivityConfig {
+                client_id: DEFAULT_CLAUDE_APP_ID.to_string(),
+                activity_type: 0,
+                status_display_type: 2,
+                details: "Вайбкожу в Claude".to_string(),
+                state: "Убеждаю Клода переписать весь проект с нуля за один промпт без единого бага".to_string(),
+                large_image: format!("{PRESET_BASE_URL}/claude.png"),
+                large_text: "Zero-Shot Full Rewrite".to_string(),
+                small_image: format!("{PRESET_BASE_URL}/badge_coffee.png"),
+                small_text: "Anthropic Claude".to_string(),
+                timestamp_mode: TimestampMode::Elapsed,
+                backdate_hours: 2,
                 countdown_minutes: 60,
                 buttons: vec![ActivityButton {
                     label: "Сделано в VibeCord".to_string(),

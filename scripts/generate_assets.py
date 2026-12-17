@@ -99,6 +99,84 @@ PRESET_SVGS: dict[str, tuple[str, int]] = {
 </svg>""",
         512,
     ),
+    "gemini": (
+        """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="gmBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#101A36"/>
+      <stop offset="100%" stop-color="#0B0F1C"/>
+    </linearGradient>
+    <linearGradient id="gmStar" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#4E8CFF"/>
+      <stop offset="55%" stop-color="#8B7BFF"/>
+      <stop offset="100%" stop-color="#D47BFF"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="64" fill="url(#gmBg)"/>
+  <circle cx="388" cy="118" r="150" fill="#4E8CFF" opacity="0.16"/>
+  <circle cx="110" cy="410" r="130" fill="#A77BFF" opacity="0.14"/>
+  <!-- Prompt window -->
+  <rect x="48" y="56" width="416" height="278" rx="28" fill="#12182A" stroke="#2D3C66" stroke-width="5"/>
+  <circle cx="88" cy="92" r="9" fill="#4E8CFF"/>
+  <circle cx="118" cy="92" r="9" fill="#8B7BFF"/>
+  <circle cx="148" cy="92" r="9" fill="#D47BFF"/>
+  <text x="184" y="98" fill="#90A8E8" font-family="DejaVu Sans Mono, monospace" font-size="18" font-weight="bold">gemini-pro · 2M ctx</text>
+  <!-- Big 4-point Gemini star -->
+  <path d="M138 142 C148 188 164 204 210 214 C164 224 148 240 138 286 C128 240 112 224 66 214 C112 204 128 188 138 142 Z" fill="url(#gmStar)"/>
+  <path d="M214 134 C218 152 224 158 242 162 C224 166 218 172 214 190 C210 172 204 166 186 162 C204 158 210 152 214 134 Z" fill="#9CC2FF"/>
+  <!-- Context bars -->
+  <rect x="234" y="180" width="196" height="50" rx="14" fill="#1C2645" stroke="#4E8CFF" stroke-width="3"/>
+  <text x="332" y="213" text-anchor="middle" fill="#F2F4F8" font-family="DejaVu Sans, sans-serif" font-size="22" font-weight="bold">2M токенов</text>
+  <rect x="234" y="248" width="196" height="16" rx="8" fill="url(#gmStar)"/>
+  <rect x="234" y="278" width="144" height="14" rx="7" fill="#354A7A"/>
+  <!-- Bottom bar -->
+  <rect x="48" y="362" width="416" height="94" rx="22" fill="#13192B" stroke="#2B3A63" stroke-width="4"/>
+  <text x="256" y="403" text-anchor="middle" fill="#F2F4F8" font-family="DejaVu Sans, sans-serif" font-size="26" font-weight="bold">GEMINI VIBE</text>
+  <text x="256" y="435" text-anchor="middle" fill="#9BB8FF" font-family="DejaVu Sans Mono, monospace" font-size="18">&gt; почини весь проект сам</text>
+</svg>""",
+        512,
+    ),
+    "claude": (
+        """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="clBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#271C17"/>
+      <stop offset="100%" stop-color="#130F0E"/>
+    </linearGradient>
+    <linearGradient id="clGlow" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#E8845E"/>
+      <stop offset="100%" stop-color="#F2B880"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="64" fill="url(#clBg)"/>
+  <circle cx="120" cy="140" r="145" fill="#E8845E" opacity="0.16"/>
+  <circle cx="400" cy="400" r="130" fill="#F2B880" opacity="0.10"/>
+  <!-- Prompt window -->
+  <rect x="48" y="56" width="416" height="278" rx="28" fill="#1C1513" stroke="#4D352B" stroke-width="5"/>
+  <circle cx="88" cy="92" r="9" fill="#E8845E"/>
+  <circle cx="118" cy="92" r="9" fill="#F2B880"/>
+  <circle cx="148" cy="92" r="9" fill="#7AC78B"/>
+  <text x="184" y="98" fill="#D9A890" font-family="DejaVu Sans Mono, monospace" font-size="18" font-weight="bold">claude-code · opus</text>
+  <!-- Stylized starburst -->
+  <g transform="translate(138, 214)" stroke="url(#clGlow)" stroke-width="14" stroke-linecap="round">
+    <line x1="0" y1="-58" x2="0" y2="58"/>
+    <line x1="-58" y1="0" x2="58" y2="0"/>
+    <line x1="-42" y1="-42" x2="42" y2="42"/>
+    <line x1="42" y1="-42" x2="-42" y2="42"/>
+  </g>
+  <circle cx="138" cy="214" r="16" fill="#FFE0C2"/>
+  <!-- Prompt box -->
+  <rect x="226" y="162" width="204" height="56" rx="14" fill="#2A1E1A" stroke="#E8845E" stroke-width="3"/>
+  <text x="328" y="198" text-anchor="middle" fill="#FFF3EB" font-family="DejaVu Sans, sans-serif" font-size="22" font-weight="bold">Zero-Shot</text>
+  <rect x="226" y="236" width="204" height="16" rx="8" fill="url(#clGlow)"/>
+  <rect x="226" y="266" width="156" height="14" rx="7" fill="#634538"/>
+  <!-- Bottom bar -->
+  <rect x="48" y="362" width="416" height="94" rx="22" fill="#1A1412" stroke="#4D352B" stroke-width="4"/>
+  <text x="256" y="403" text-anchor="middle" fill="#FFF3EB" font-family="DejaVu Sans, sans-serif" font-size="26" font-weight="bold">CLAUDE VIBE</text>
+  <text x="256" y="435" text-anchor="middle" fill="#F2B880" font-family="DejaVu Sans Mono, monospace" font-size="18">&gt; перепиши всё с нуля без багов</text>
+</svg>""",
+        512,
+    ),
     "bugfix": (
         """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
   <defs>
