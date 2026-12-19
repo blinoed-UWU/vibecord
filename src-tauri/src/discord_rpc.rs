@@ -195,13 +195,15 @@ pub fn build_activity_json(
         }
     }
 
-    // Party size (only when party_size > 0 and party_max >= party_size)
-    if cfg.party_size > 0 && cfg.party_max >= cfg.party_size {
+    // Party size (auto-clamp effective_max >= party_size and cap both to 1..=9999 when enabled)
+    if cfg.party_size > 0 && cfg.party_max > 0 {
+        let clamped_size = cfg.party_size.clamp(1, 9999);
+        let effective_max = cfg.party_max.max(cfg.party_size).clamp(1, 9999);
         activity.insert(
             "party".to_string(),
             json!({
                 "id": "vibecord-party",
-                "size": [cfg.party_size, cfg.party_max],
+                "size": [clamped_size, effective_max],
             }),
         );
     }
@@ -846,6 +848,20 @@ impl SupervisorState {
     }
 }
 
+/// Determine supervisor wakeup timeout:
+/// - `None` when completely idle (`!has_session && !has_desired`), parking on `rx.recv()` with 0.00% CPU wakeups.
+/// - `Some(2s)` when an IPC session is active (socket health check).
+/// - `Some(4s)` when disconnected while an activity is desired (reconnect retry).
+pub(crate) fn supervisor_poll_interval(has_session: bool, has_desired: bool) -> Option<Duration> {
+    if has_session {
+        Some(Duration::from_secs(2))
+    } else if has_desired {
+        Some(Duration::from_secs(4))
+    } else {
+        None
+    }
+}
+
 fn supervisor_loop(
     rx: Receiver<RpcCommand>,
     status: Arc<Mutex<RpcConnectionStatus>>,
@@ -864,15 +880,15 @@ fn supervisor_loop(
     };
 
     loop {
-        let poll_timeout = if ctx.session.is_some() {
-            Duration::from_secs(2)
-        } else if ctx.desired.is_some() {
-            Duration::from_secs(4)
-        } else {
-            Duration::from_secs(30)
+        let recv_event = match supervisor_poll_interval(
+            ctx.session.is_some(),
+            ctx.desired.is_some(),
+        ) {
+            Some(poll_timeout) => rx.recv_timeout(poll_timeout),
+            None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
 
-        match rx.recv_timeout(poll_timeout) {
+        match recv_event {
             Ok(RpcCommand::Apply {
                 config,
                 reset_timer,
@@ -1056,20 +1072,23 @@ mod tests {
     }
 
     #[test]
-    fn build_activity_serializes_party_when_valid_and_omits_when_invalid() {
+    fn build_activity_clamps_party_size_and_omits_when_disabled() {
         let mut cfg = builtin_presets()[0].activity.clone();
 
-        // Disabled (0 / 0)
-        cfg.party_size = 0;
-        cfg.party_max = 0;
-        let v_disabled = build_activity_json(&cfg, 1_700_000_000, 1_700_000_010, true, false);
-        assert!(v_disabled.get("party").is_none());
+        // Disabled cases: (0, 0), (5, 0), (0, 5)
+        for (size, max) in [(0, 0), (5, 0), (0, 5)] {
+            cfg.party_size = size;
+            cfg.party_max = max;
+            let val = build_activity_json(&cfg, 1_700_000_000, 1_700_000_010, true, false);
+            assert!(val.get("party").is_none(), "expected omitted for ({size}, {max})");
+        }
 
-        // Invalid (max < size)
+        // User typed party_size > party_max (e.g. 5 of 3) -> auto-clamped to [5, 5]
         cfg.party_size = 5;
-        cfg.party_max = 2;
-        let v_invalid = build_activity_json(&cfg, 1_700_000_000, 1_700_000_010, true, false);
-        assert!(v_invalid.get("party").is_none());
+        cfg.party_max = 3;
+        let v_clamped = build_activity_json(&cfg, 1_700_000_000, 1_700_000_010, true, false);
+        assert_eq!(v_clamped["party"]["id"], "vibecord-party");
+        assert_eq!(v_clamped["party"]["size"], json!([5, 5]));
 
         // Valid (1 of 5)
         cfg.party_size = 1;
@@ -1083,5 +1102,39 @@ mod tests {
         cfg.party_max = 4;
         let v_full = build_activity_json(&cfg, 1_700_000_000, 1_700_000_010, true, false);
         assert_eq!(v_full["party"]["size"], json!([4, 4]));
+
+        // Upper cap 1..=9999 for oversized inputs
+        cfg.party_size = 15_000;
+        cfg.party_max = 3;
+        let v_cap1 = build_activity_json(&cfg, 1_700_000_000, 1_700_000_010, true, false);
+        assert_eq!(v_cap1["party"]["size"], json!([9999, 9999]));
+
+        cfg.party_size = 4;
+        cfg.party_max = 50_000;
+        let v_cap2 = build_activity_json(&cfg, 1_700_000_000, 1_700_000_010, true, false);
+        assert_eq!(v_cap2["party"]["size"], json!([4, 9999]));
+    }
+
+    #[test]
+    fn supervisor_uses_zero_wakeup_blocking_recv_when_idle() {
+        assert_eq!(supervisor_poll_interval(false, false), None);
+        assert_eq!(
+            supervisor_poll_interval(false, true),
+            Some(Duration::from_secs(4))
+        );
+        assert_eq!(
+            supervisor_poll_interval(true, true),
+            Some(Duration::from_secs(2))
+        );
+        assert_eq!(
+            supervisor_poll_interval(true, false),
+            Some(Duration::from_secs(2))
+        );
+
+        let manager = RpcManager::new(Arc::new(|_| {}), Arc::new(|_| {}));
+        assert_eq!(manager.current_status(), RpcConnectionStatus::Idle);
+        assert!(!manager.is_active());
+        manager.disconnect();
+        manager.shutdown();
     }
 }

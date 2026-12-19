@@ -1,10 +1,12 @@
 use std::path::Path;
+use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use reqwest::multipart::{Form, Part};
 use serde::Deserialize;
 
 use crate::discord_rpc::validate_client_id;
+use crate::http_client::shared_http_client;
 use crate::models::DiscordAppLookup;
 
 const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024; // 20 MB safety cap
@@ -64,14 +66,10 @@ pub async fn upload_local_image(file_path: &str) -> Result<String> {
         .text("reqtype", "fileupload")
         .part("fileToUpload", part);
 
-    let client = reqwest::Client::builder()
-        .user_agent(format!("VibeCord/{}", env!("CARGO_PKG_VERSION")))
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .context("ошибка инициализации HTTP-клиента")?;
-
+    let client = shared_http_client()?;
     let response = client
         .post("https://catbox.moe/user/api.php")
+        .timeout(Duration::from_secs(30))
         .multipart(form)
         .send()
         .await
@@ -95,16 +93,12 @@ pub async fn upload_local_image(file_path: &str) -> Result<String> {
 
 pub async fn lookup_discord_app(client_id: &str) -> Result<DiscordAppLookup> {
     let valid_id = validate_client_id(client_id).map_err(|e| anyhow::anyhow!(e.to_string()))?;
-
-    let client = reqwest::Client::builder()
-        .user_agent(format!("VibeCord/{}", env!("CARGO_PKG_VERSION")))
-        .timeout(std::time::Duration::from_secs(10))
-        .build()
-        .context("ошибка инициализации HTTP-клиента")?;
+    let client = shared_http_client()?;
 
     let url = format!("https://discord.com/api/v10/applications/{valid_id}/rpc");
     let resp = client
         .get(&url)
+        .timeout(Duration::from_secs(10))
         .send()
         .await
         .context("не удалось запросить данные приложения у Discord")?;
@@ -124,7 +118,12 @@ pub async fn lookup_discord_app(client_id: &str) -> Result<DiscordAppLookup> {
     let icon_url = parsed
         .icon
         .filter(|h| !h.is_empty())
-        .map(|hash| format!("https://cdn.discordapp.com/app-icons/{}/{hash}.png?size=128", parsed.id));
+        .map(|hash| {
+            format!(
+                "https://cdn.discordapp.com/app-icons/{}/{hash}.png?size=128",
+                parsed.id
+            )
+        });
 
     Ok(DiscordAppLookup {
         id: parsed.id,

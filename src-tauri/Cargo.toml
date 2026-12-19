@@ -1,6 +1,6 @@
 [package]
 name = "vibecord"
-version = "2.0.0"
+version = "2.1.0"
 description = "Кроссплатформенное приложение для кастомного статуса и картинок в Discord Rich Presence"
 authors = ["blinoed-UWU"]
 edition = "2021"

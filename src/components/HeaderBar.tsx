@@ -1,9 +1,14 @@
+import { memo } from "react";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   ArrowDownToLine,
   Download,
+  Globe,
   Radio,
   RefreshCw,
 } from "lucide-react";
+import { OFFICIAL_WEBSITE_URL } from "../constants";
+import { isTauriRuntime } from "../mockRuntime";
 import type { RpcConnectionStatus, UpdateCheckResult } from "../types";
 
 interface HeaderBarProps {
@@ -17,7 +22,7 @@ interface HeaderBarProps {
   onHideToTray: () => void;
 }
 
-export function HeaderBar({
+export const HeaderBar = memo(function HeaderBar({
   appVersion,
   rpcStatus,
   liveAutoApply,
@@ -70,6 +75,14 @@ export function HeaderBar({
 
   const hasUpdate = Boolean(updateInfo?.update_available);
 
+  const handleOpenOfficialSite = () => {
+    if (isTauriRuntime()) {
+      void openUrl(OFFICIAL_WEBSITE_URL);
+    } else {
+      window.open(OFFICIAL_WEBSITE_URL, "_blank", "noopener,noreferrer");
+    }
+  };
+
   return (
     <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--vc-border)] bg-[var(--vc-header)] px-5 py-2.5">
       <div className="flex items-center gap-3">
@@ -78,6 +91,7 @@ export function HeaderBar({
             src="/presets/vibecode.png"
             alt=""
             aria-hidden="true"
+            decoding="async"
             className="h-full w-full object-cover"
           />
         </div>
@@ -97,7 +111,7 @@ export function HeaderBar({
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
-        {liveAutoApply && rpcStatus.kind === "connected" && (
+        {liveAutoApply && rpcStatus.kind === "connected" ? (
           <div
             role="status"
             aria-live="polite"
@@ -110,7 +124,7 @@ export function HeaderBar({
             />
             <span>{liveSyncing ? "Синхронизация..." : "Автосинхронизация"}</span>
           </div>
-        )}
+        ) : null}
 
         <div
           role="status"
@@ -123,6 +137,17 @@ export function HeaderBar({
           />
           <span className="max-w-[210px] truncate">{statusDisplay.text}</span>
         </div>
+
+        <button
+          type="button"
+          onClick={handleOpenOfficialSite}
+          aria-label="Открыть официальный сайт VibeCord"
+          title="Официальный сайт: blinoed-uwu.github.io/vibecord"
+          className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[var(--vc-border)] bg-[var(--vc-panel-elevated)] px-2.5 py-1.5 text-xs font-medium text-[#CFD6E4] transition-colors hover:border-[var(--vc-border-strong)] hover:text-white cursor-pointer"
+        >
+          <Globe className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>Сайт</span>
+        </button>
 
         <button
           type="button"
@@ -157,4 +182,4 @@ export function HeaderBar({
       </div>
     </header>
   );
-}
+});

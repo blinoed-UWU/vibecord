@@ -3,6 +3,9 @@ import type { AccentTheme } from "./types";
 export const PRESET_BASE_URL =
   "https://raw.githubusercontent.com/blinoed-UWU/vibecord/main/assets/presets";
 
+export const OFFICIAL_WEBSITE_URL = "https://blinoed-uwu.github.io/vibecord/";
+export const GITHUB_REPO_URL = "https://github.com/blinoed-UWU/vibecord";
+
 export interface KnownDiscordApp {
   id: string;
   name: string;
@@ -11,12 +14,12 @@ export interface KnownDiscordApp {
 
 export const KNOWN_DISCORD_APPS: KnownDiscordApp[] = [
   { id: "1102935778570547282", name: "ChatGPT", hint: "Идеально для вайбкодинга" },
-  { id: "1412019269562269769", name: "Google AI Studio (Gemini)", hint: "Контекст 2M токенов" },
+  { id: "1412019269562269769", name: "Google AI Studio (Gemini)", hint: "Контекст 2M токенов и рой агентов" },
   { id: "1209550314987061258", name: "Gemini Web", hint: "Чат с Gemini" },
   { id: "1326893434073776181", name: "Claude Presence", hint: "Промпт-дебаггинг и рефакторинг" },
   { id: "383226320970055681", name: "Visual Studio Code", hint: "Разработка и архитектура" },
-  { id: "607587875122446359", name: "GitHub", hint: "Деплой, Rust и конфиги" },
-  { id: "610123745033584651", name: "Stack Overflow", hint: "Поиск ответов из 2011 года" },
+  { id: "607587875122446359", name: "GitHub", hint: "Деплой, git blame, Rust и конфиги" },
+  { id: "610123745033584651", name: "Stack Overflow", hint: "Копипаста и треды 2011 года" },
   { id: "792735245488488458", name: "PreMiD", hint: "Универсальный кастомный статус" },
 ];
 
@@ -29,12 +32,26 @@ export interface GalleryItem {
 }
 
 export const BUILTIN_GALLERY: GalleryItem[] = [
-  // 14 built-in large covers
+  // 22 built-in large covers
+  {
+    id: "limit_bug",
+    title: "Жук-лимитоед",
+    remoteUrl: `${PRESET_BASE_URL}/limit_bug.png`,
+    localPreview: "/presets/limit_bug.png",
+    kind: "large",
+  },
   {
     id: "vibecode",
     title: "ChatGPT вайб",
     remoteUrl: `${PRESET_BASE_URL}/vibecode.png`,
     localPreview: "/presets/vibecode.png",
+    kind: "large",
+  },
+  {
+    id: "swarm_agents",
+    title: "Рой агентов",
+    remoteUrl: `${PRESET_BASE_URL}/swarm_agents.png`,
+    localPreview: "/presets/swarm_agents.png",
     kind: "large",
   },
   {
@@ -49,6 +66,13 @@ export const BUILTIN_GALLERY: GalleryItem[] = [
     title: "Claude промпт",
     remoteUrl: `${PRESET_BASE_URL}/claude.png`,
     localPreview: "/presets/claude.png",
+    kind: "large",
+  },
+  {
+    id: "tokens_burn",
+    title: "Сжигаю токены",
+    remoteUrl: `${PRESET_BASE_URL}/tokens_burn.png`,
+    localPreview: "/presets/tokens_burn.png",
     kind: "large",
   },
   {
@@ -70,6 +94,27 @@ export const BUILTIN_GALLERY: GalleryItem[] = [
     title: "Деплой 23:59",
     remoteUrl: `${PRESET_BASE_URL}/deploy.png`,
     localPreview: "/presets/deploy.png",
+    kind: "large",
+  },
+  {
+    id: "duct_tape",
+    title: "Костыль 2019",
+    remoteUrl: `${PRESET_BASE_URL}/duct_tape.png`,
+    localPreview: "/presets/duct_tape.png",
+    kind: "large",
+  },
+  {
+    id: "git_blame",
+    title: "git blame — я",
+    remoteUrl: `${PRESET_BASE_URL}/git_blame.png`,
+    localPreview: "/presets/git_blame.png",
+    kind: "large",
+  },
+  {
+    id: "copypaste",
+    title: "Копипастер",
+    remoteUrl: `${PRESET_BASE_URL}/copypaste.png`,
+    localPreview: "/presets/copypaste.png",
     kind: "large",
   },
   {
@@ -101,6 +146,20 @@ export const BUILTIN_GALLERY: GalleryItem[] = [
     kind: "large",
   },
   {
+    id: "shower_debug",
+    title: "Дебаг в душе",
+    remoteUrl: `${PRESET_BASE_URL}/shower_debug.png`,
+    localPreview: "/presets/shower_debug.png",
+    kind: "large",
+  },
+  {
+    id: "tea_afk",
+    title: "Ушел за чаем",
+    remoteUrl: `${PRESET_BASE_URL}/tea_afk.png`,
+    localPreview: "/presets/tea_afk.png",
+    kind: "large",
+  },
+  {
     id: "chill",
     title: "Глубокий поток",
     remoteUrl: `${PRESET_BASE_URL}/chill.png`,
@@ -129,7 +188,14 @@ export const BUILTIN_GALLERY: GalleryItem[] = [
     kind: "large",
   },
 
-  // 6 built-in corner badges
+  // 7 built-in corner badges
+  {
+    id: "badge_quota",
+    title: "Квота 3%",
+    remoteUrl: `${PRESET_BASE_URL}/badge_quota.png`,
+    localPreview: "/presets/badge_quota.png",
+    kind: "badge",
+  },
   {
     id: "badge_fire",
     title: "Огонь",
@@ -174,6 +240,15 @@ export const BUILTIN_GALLERY: GalleryItem[] = [
   },
 ];
 
+// O(1) lookup maps for hot render paths (react-performance §7)
+const PREVIEW_SRC_BY_REMOTE = new Map<string, string>(
+  BUILTIN_GALLERY.map((item) => [item.remoteUrl, item.localPreview]),
+);
+
+const KNOWN_APP_NAME_BY_ID = new Map<string, string>(
+  KNOWN_DISCORD_APPS.map((app) => [app.id, app.name]),
+);
+
 export const ACTIVITY_TYPES = [
   { value: 0, label: "Играет", prefix: "Играет в" },
   { value: 2, label: "Слушает", prefix: "Слушает" },
@@ -185,7 +260,7 @@ export const STATUS_DISPLAY_TYPES = [
   {
     value: 2,
     label: "Верхнюю строку (Details)",
-    hint: "В списке участников покажет ваш заголовок, например «Вайбкожу»",
+    hint: "В списке участников покажет ваш заголовок, например «Молю жука-лимитоеда...»",
   },
   {
     value: 1,
@@ -260,12 +335,11 @@ export function normalizeAccentTheme(value: string | undefined): AccentTheme {
   return "blurple";
 }
 
-/** Maps our GitHub raw preset URL to instant local bundled preview so preview never flickers offline. */
+/** Maps our GitHub raw preset URL to instant local bundled preview in O(1) so preview never flickers offline. */
 export function resolvePreviewImageSrc(url: string): string {
   const trimmed = url.trim();
   if (!trimmed) return "";
-  const match = BUILTIN_GALLERY.find((g) => g.remoteUrl === trimmed);
-  return match ? match.localPreview : trimmed;
+  return PREVIEW_SRC_BY_REMOTE.get(trimmed) ?? trimmed;
 }
 
 export function resolveAppName(
@@ -273,8 +347,7 @@ export function resolveAppName(
   customName?: string | null,
 ): string {
   if (customName && customName.trim()) return customName.trim();
-  const known = KNOWN_DISCORD_APPS.find((app) => app.id === clientId.trim());
-  return known ? known.name : "Custom App";
+  return KNOWN_APP_NAME_BY_ID.get(clientId.trim()) ?? "Custom App";
 }
 
 export function formatBytes(bytes: number): string {
@@ -337,5 +410,32 @@ export function formatCategoryLabel(category: string): string {
       return "Свой";
     default:
       return category || "Свой";
+  }
+}
+
+/** Traps keyboard Tab/Shift+Tab focus within an active modal container (WCAG 2.2 SC 2.1.2). */
+export function trapDialogTabKey(
+  event: { key: string; shiftKey: boolean; preventDefault: () => void },
+  container: HTMLElement | null,
+): void {
+  if (event.key !== "Tab" || !container) return;
+  const focusables = Array.from(
+    container.querySelectorAll<HTMLElement>(
+      'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+    ),
+  );
+  if (focusables.length === 0) return;
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  const active = document.activeElement as HTMLElement | null;
+
+  if (event.shiftKey) {
+    if (!active || active === first || !container.contains(active)) {
+      event.preventDefault();
+      last.focus();
+    }
+  } else if (!active || active === last || !container.contains(active)) {
+    event.preventDefault();
+    first.focus();
   }
 }

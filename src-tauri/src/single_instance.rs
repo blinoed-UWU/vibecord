@@ -28,6 +28,7 @@ pub enum SingleInstanceResult {
 struct GuardInner {
     listener: Option<UnixListener>,
     socket_path: Option<PathBuf>,
+    socket_ino: Option<u64>,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -44,11 +45,12 @@ pub struct SingleInstanceGuard {
 
 impl SingleInstanceGuard {
     #[cfg(unix)]
-    fn new_unix(listener: UnixListener, socket_path: PathBuf) -> Self {
+    fn new_unix(listener: UnixListener, socket_path: PathBuf, socket_ino: Option<u64>) -> Self {
         Self {
             inner: Mutex::new(GuardInner {
                 listener: Some(listener),
                 socket_path: Some(socket_path),
+                socket_ino,
                 worker: None,
             }),
             stop_flag: Arc::new(AtomicBool::new(false)),
@@ -73,6 +75,7 @@ impl SingleInstanceGuard {
                 inner: Mutex::new(GuardInner {
                     listener: None,
                     socket_path: None,
+                    socket_ino: None,
                     worker: None,
                 }),
                 stop_flag: Arc::new(AtomicBool::new(true)),
@@ -132,35 +135,43 @@ impl SingleInstanceGuard {
         guard.worker = handle;
     }
 
-    /// Release the single-instance lock and clean up the socket file so an immediate
-    /// restart (e.g. after self-update) can bind cleanly.
+    /// Release the single-instance lock and clean up the socket file deterministically
+    /// (verifying inode ownership on Unix) so an immediate restart can bind cleanly.
     pub fn release(&self) {
         self.stop_flag.store(true, Ordering::SeqCst);
 
-        let (worker, socket_path) = {
+        let (worker, socket_cleanup) = {
             let Ok(mut guard) = self.inner.lock() else {
                 return;
             };
-            // Drop listener if start_listener was never called
             guard.listener = None;
             let worker = guard.worker.take();
             #[cfg(unix)]
-            let socket_path = guard.socket_path.take();
+            let socket_cleanup = guard.socket_path.take().map(|p| (p, guard.socket_ino.take()));
             #[cfg(windows)]
-            let socket_path: Option<()> = None;
-            (worker, socket_path)
+            let socket_cleanup: Option<()> = None;
+            (worker, socket_cleanup)
         };
 
         if let Some(handle) = worker {
-            let _ = handle.join();
+            if handle.thread().id() != thread::current().id() {
+                let _ = handle.join();
+            }
         }
 
         #[cfg(unix)]
-        if let Some(path) = socket_path {
-            let _ = std::fs::remove_file(path);
+        if let Some((path, expected_ino)) = socket_cleanup {
+            let should_remove = match (expected_ino, std::fs::symlink_metadata(&path)) {
+                (Some(ino), Ok(meta)) => meta.ino() == ino,
+                (None, Ok(_)) => true,
+                (_, Err(_)) => false,
+            };
+            if should_remove {
+                let _ = std::fs::remove_file(path);
+            }
         }
         #[cfg(windows)]
-        let _ = socket_path;
+        let _ = socket_cleanup;
     }
 }
 
@@ -198,9 +209,20 @@ fn signal_existing_unix(path: &Path) -> bool {
         return false;
     };
     let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
-    let _ = stream.write_all(b"SHOW\n");
-    let _ = stream.flush();
-    true
+    stream.write_all(b"SHOW\n").is_ok() && stream.flush().is_ok()
+}
+
+#[cfg(unix)]
+fn bind_primary_unix(path: &Path) -> std::io::Result<SingleInstanceGuard> {
+    let listener = UnixListener::bind(path)?;
+    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    let _ = listener.set_nonblocking(true);
+    let ino = std::fs::symlink_metadata(path).ok().map(|m| m.ino());
+    Ok(SingleInstanceGuard::new_unix(
+        listener,
+        path.to_path_buf(),
+        ino,
+    ))
 }
 
 #[cfg(unix)]
@@ -209,29 +231,34 @@ pub fn acquire_at_path(path: &Path) -> SingleInstanceResult {
         return SingleInstanceResult::AlreadyRunning;
     }
 
-    // Remove stale socket left behind after an unclean exit
-    if path.exists() {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+    }
+
+    // Remove stale socket, leftover file, or broken symlink after an unclean exit
+    if std::fs::symlink_metadata(path).is_ok() {
         let _ = std::fs::remove_file(path);
     }
 
-    match UnixListener::bind(path) {
-        Ok(listener) => {
-            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-            let _ = listener.set_nonblocking(true);
-            SingleInstanceResult::Primary(SingleInstanceGuard::new_unix(
-                listener,
-                path.to_path_buf(),
-            ))
-        }
+    match bind_primary_unix(path) {
+        Ok(guard) => SingleInstanceResult::Primary(guard),
         Err(err) if err.kind() == ErrorKind::AddrInUse => {
             if signal_existing_unix(path) {
-                SingleInstanceResult::AlreadyRunning
-            } else {
-                eprintln!(
-                    "Предупреждение: не удалось занять сокет единственного экземпляра {}: {err}",
-                    path.display()
-                );
-                SingleInstanceResult::Primary(SingleInstanceGuard::noop())
+                return SingleInstanceResult::AlreadyRunning;
+            }
+            // Previous owner exited in the race window; remove stale entry once and retry
+            let _ = std::fs::remove_file(path);
+            match bind_primary_unix(path) {
+                Ok(guard) => SingleInstanceResult::Primary(guard),
+                Err(retry_err) => {
+                    eprintln!(
+                        "Предупреждение: не удалось занять сокет единственного экземпляра {}: {retry_err}",
+                        path.display()
+                    );
+                    SingleInstanceResult::Primary(SingleInstanceGuard::noop())
+                }
             }
         }
         Err(err) => {
@@ -250,9 +277,7 @@ fn signal_existing_tcp(addr: &str) -> bool {
         return false;
     };
     let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
-    let _ = stream.write_all(b"SHOW\n");
-    let _ = stream.flush();
-    true
+    stream.write_all(b"SHOW\n").is_ok() && stream.flush().is_ok()
 }
 
 #[cfg(windows)]
@@ -334,15 +359,26 @@ mod tests {
                 panic!("launch after release must become primary")
             }
         };
+
+        // Dropping old released guard must NOT unlink guard2's newly bound socket
+        drop(guard);
+        assert!(sock_path.exists());
+        assert!(matches!(
+            acquire_at_path(&sock_path),
+            SingleInstanceResult::AlreadyRunning
+        ));
+
         guard2.release();
+        assert!(!sock_path.exists());
     }
 
     #[test]
-    fn cleans_up_stale_socket_file_and_binds_primary() {
+    fn cleans_up_stale_socket_and_broken_symlink_deterministically() {
         let dir = tempdir().expect("tempdir");
-        let sock_path = dir.path().join("stale.sock");
+        let sock_path = dir.path().join("nested").join("stale.sock");
+        std::fs::create_dir_all(sock_path.parent().expect("parent")).expect("mkdir");
 
-        // Create a stale socket by binding and immediately dropping without deleting the path
+        // 1. Stale Unix socket left behind by SIGKILL
         {
             let _stale = UnixListener::bind(&sock_path).expect("bind stale");
         }
@@ -355,5 +391,21 @@ mod tests {
             }
         };
         guard.release();
+        assert!(!sock_path.exists());
+
+        // 2. Broken symlink at socket path (path.exists() == false, symlink_metadata.is_ok() == true)
+        std::os::unix::fs::symlink("/nonexistent/vibecord-dangling", &sock_path)
+            .expect("create broken symlink");
+        assert!(!sock_path.exists());
+        assert!(std::fs::symlink_metadata(&sock_path).is_ok());
+
+        let guard_after_symlink = match acquire_at_path(&sock_path) {
+            SingleInstanceResult::Primary(g) => g,
+            SingleInstanceResult::AlreadyRunning => {
+                panic!("broken symlink must be cleaned and replaced by primary")
+            }
+        };
+        guard_after_symlink.release();
+        assert!(std::fs::symlink_metadata(&sock_path).is_err());
     }
 }

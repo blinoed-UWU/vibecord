@@ -18,8 +18,12 @@ import { PresetStrip } from "./components/PresetStrip";
 import { RotationPanel } from "./components/RotationPanel";
 import { SystemPanel } from "./components/SystemPanel";
 import { UpdateModal } from "./components/UpdateModal";
-import { normalizeAccentTheme } from "./constants";
-import { createMockInitialData, isTauriRuntime } from "./mockRuntime";
+import { normalizeAccentTheme, trapDialogTabKey } from "./constants";
+import {
+  createMockInitialData,
+  createMockPresets,
+  isTauriRuntime,
+} from "./mockRuntime";
 import type {
   ActivityConfig,
   AppSettings,
@@ -80,7 +84,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<StudioTab>("studio");
   const [persisted, setPersisted] = useState<PersistedState | null>(null);
   const [draft, setDraft] = useState<ActivityConfig | null>(null);
-  const [appVersion, setAppVersion] = useState("2.0.0");
+  const [appVersion, setAppVersion] = useState("2.1.0");
   const [rpcStatus, setRpcStatus] = useState<RpcConnectionStatus>({
     kind: "idle",
   });
@@ -108,8 +112,40 @@ export default function App() {
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const draftSaveTimerRef = useRef<number | null>(null);
   const liveApplyTimerRef = useRef<number | null>(null);
+  const draftEpochRef = useRef<number>(0);
+  const toastTimerRef = useRef<number | null>(null);
 
+  const activePreset = useMemo(() => {
+    if (!persisted) return null;
+    return (
+      persisted.presets.find((p) => p.id === persisted.active_preset_id) ?? null
+    );
+  }, [persisted]);
+
+  const hasUnsavedChanges = useMemo(() => {
+    if (!activePreset || !draft) return false;
+    return JSON.stringify(activePreset.activity) !== JSON.stringify(draft);
+  }, [activePreset, draft]);
+
+  // Keep latest values in refs so callbacks passed to memoized children stay stable
+  const draftRef = useRef<ActivityConfig | null>(draft);
+  draftRef.current = draft;
+  const activePresetRef = useRef<Preset | null>(activePreset);
+  activePresetRef.current = activePreset;
+  const persistedRef = useRef<PersistedState | null>(persisted);
+  persistedRef.current = persisted;
+  const rpcStatusRef = useRef<RpcConnectionStatus>(rpcStatus);
+  rpcStatusRef.current = rpcStatus;
+  const updateInfoRef = useRef<UpdateCheckResult | null>(updateInfo);
+  updateInfoRef.current = updateInfo;
+
+  /**
+   * Cancels BOTH pending debounced timers (400ms draft save + 1200ms live auto-apply)
+   * and invalidates any in-flight auto-apply promise via draftEpochRef so switching,
+   * resetting, or deleting presets can NEVER be overwritten by an earlier keystroke timer.
+   */
   const clearPendingDraftTimers = useCallback(() => {
+    draftEpochRef.current += 1;
     if (draftSaveTimerRef.current !== null) {
       window.clearTimeout(draftSaveTimerRef.current);
       draftSaveTimerRef.current = null;
@@ -136,7 +172,11 @@ export default function App() {
   const notify = useCallback((text: string, tone: "ok" | "error" = "ok") => {
     const id = Date.now();
     setToast({ id, text, tone });
-    window.setTimeout(() => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      toastTimerRef.current = null;
       setToast((prev) => (prev?.id === id ? null : prev));
     }, 3400);
   }, []);
@@ -210,6 +250,11 @@ export default function App() {
       setRpcLogs([...mock.logs].reverse());
       return () => {
         mounted = false;
+        clearPendingDraftTimers();
+        if (toastTimerRef.current !== null) {
+          window.clearTimeout(toastTimerRef.current);
+          toastTimerRef.current = null;
+        }
       };
     }
 
@@ -275,27 +320,20 @@ export default function App() {
     return () => {
       mounted = false;
       clearPendingDraftTimers();
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
       for (const p of unlistenPromises) {
         void p.then((unlisten) => unlisten());
       }
     };
   }, [checkUpdatesNow, clearPendingDraftTimers, notify]);
 
-  const activePreset = useMemo(() => {
-    if (!persisted) return null;
-    return (
-      persisted.presets.find((p) => p.id === persisted.active_preset_id) ?? null
-    );
-  }, [persisted]);
-
-  const hasUnsavedChanges = useMemo(() => {
-    if (!activePreset || !draft) return false;
-    return JSON.stringify(activePreset.activity) !== JSON.stringify(draft);
-  }, [activePreset, draft]);
-
   const handleDraftChange = useCallback(
     (next: ActivityConfig) => {
       setDraft(next);
+      const epoch = ++draftEpochRef.current;
 
       // 400ms debounced persistence to disk
       if (draftSaveTimerRef.current !== null) {
@@ -303,6 +341,7 @@ export default function App() {
       }
       draftSaveTimerRef.current = window.setTimeout(() => {
         draftSaveTimerRef.current = null;
+        if (epoch !== draftEpochRef.current) return;
         if (isTauriRuntime()) {
           void invoke("save_draft_activity", { activity: next });
         } else {
@@ -318,23 +357,32 @@ export default function App() {
         liveApplyTimerRef.current = null;
       }
 
-      if (persisted?.settings.live_auto_apply && rpcStatus.kind === "connected") {
+      const liveAutoApply = Boolean(
+        persistedRef.current?.settings.live_auto_apply,
+      );
+      if (liveAutoApply && rpcStatusRef.current.kind === "connected") {
         setLiveSyncing(true);
         liveApplyTimerRef.current = window.setTimeout(() => {
           liveApplyTimerRef.current = null;
+          if (epoch !== draftEpochRef.current) return;
+
           if (isTauriRuntime()) {
             void invoke<PersistedState>("apply_activity", {
               activity: next,
               resetTimer: false,
             })
               .then((updated) => {
+                if (epoch !== draftEpochRef.current) return;
                 setPersisted(normalizePersistedState(updated));
               })
               .catch((err) => {
+                if (epoch !== draftEpochRef.current) return;
                 notify(`Ошибка автосинхронизации: ${String(err)}`, "error");
               })
               .finally(() => {
-                setLiveSyncing(false);
+                if (epoch === draftEpochRef.current) {
+                  setLiveSyncing(false);
+                }
               });
           } else {
             setPersisted((prev) =>
@@ -351,87 +399,89 @@ export default function App() {
         setLiveSyncing(false);
       }
     },
-    [
-      appendMockLog,
-      notify,
-      persisted?.settings.live_auto_apply,
-      rpcStatus.kind,
-    ],
+    [appendMockLog, notify],
   );
 
-  const handleSelectPreset = async (presetId: string) => {
-    clearPendingDraftTimers();
-    try {
-      if (!isTauriRuntime()) {
-        setPersisted((prev) => {
-          if (!prev) return prev;
+  const handleSelectPreset = useCallback(
+    async (presetId: string) => {
+      clearPendingDraftTimers();
+      try {
+        if (!isTauriRuntime()) {
+          const prev = persistedRef.current;
+          if (!prev) return;
           const found = prev.presets.find((p) => p.id === presetId);
-          if (!found) return prev;
-          setDraft({ ...found.activity });
-          return {
+          if (!found) return;
+          const freshActivity = { ...found.activity };
+          setDraft(freshActivity);
+          setPersisted({
             ...prev,
             active_preset_id: found.id,
-            current_activity: { ...found.activity },
-          };
-        });
+            current_activity: freshActivity,
+          });
+          setCustomAppName(null);
+          if (rpcStatusRef.current.kind === "connected") {
+            appendMockLog("ok", `Применен пресет «${found.name}»`);
+            notify("Пресет применен в Discord", "ok");
+          }
+          return;
+        }
+
+        const next = normalizePersistedState(
+          await invoke<PersistedState>("select_preset", {
+            presetId,
+            applyIfConnected: true,
+          }),
+        );
+        setPersisted(next);
+        setDraft(next.current_activity);
         setCustomAppName(null);
-        if (rpcStatus.kind === "connected") {
-          appendMockLog("ok", `Применен пресет (${presetId})`);
+        if (rpcStatusRef.current.kind === "connected") {
           notify("Пресет применен в Discord", "ok");
         }
-        return;
+      } catch (err) {
+        notify(String(err), "error");
       }
+    },
+    [appendMockLog, clearPendingDraftTimers, notify],
+  );
 
-      const next = normalizePersistedState(
-        await invoke<PersistedState>("select_preset", {
-          presetId,
-          applyIfConnected: true,
-        }),
-      );
-      setPersisted(next);
-      setDraft(next.current_activity);
-      setCustomAppName(null);
-      if (rpcStatus.kind === "connected") {
-        notify("Пресет применен в Discord", "ok");
+  const handleToggleFavorite = useCallback(
+    async (presetId: string) => {
+      try {
+        if (!isTauriRuntime()) {
+          setPersisted((prev) => {
+            if (!prev) return prev;
+            return {
+              ...prev,
+              presets: prev.presets.map((p) =>
+                p.id === presetId ? { ...p, favorite: !p.favorite } : p,
+              ),
+            };
+          });
+          return;
+        }
+
+        const next = normalizePersistedState(
+          await invoke<PersistedState>("toggle_favorite_preset", { presetId }),
+        );
+        setPersisted(next);
+      } catch (err) {
+        notify(String(err), "error");
       }
-    } catch (err) {
-      notify(String(err), "error");
-    }
-  };
-
-  const handleToggleFavorite = async (presetId: string) => {
-    try {
-      if (!isTauriRuntime()) {
-        setPersisted((prev) => {
-          if (!prev) return prev;
-          return {
-            ...prev,
-            presets: prev.presets.map((p) =>
-              p.id === presetId ? { ...p, favorite: !p.favorite } : p,
-            ),
-          };
-        });
-        return;
-      }
-
-      const next = normalizePersistedState(
-        await invoke<PersistedState>("toggle_favorite_preset", { presetId }),
-      );
-      setPersisted(next);
-    } catch (err) {
-      notify(String(err), "error");
-    }
-  };
+    },
+    [notify],
+  );
 
   const handleStartOrUpdate = useCallback(
     async (resetTimer: boolean) => {
-      if (!draft) return;
+      const currentDraft = draftRef.current;
+      if (!currentDraft) return;
       clearPendingDraftTimers();
       try {
         if (!isTauriRuntime()) {
           const now = Math.floor(Date.now() / 1000);
           setPersisted((prev) =>
-            prev ? { ...prev, current_activity: draft } : prev,
+            prev ? { ...prev, current_activity: currentDraft } : prev,
           );
           setRpcStatus((prev) => ({
             kind: "connected",
@@ -446,12 +496,12 @@ export default function App() {
                   },
             since_unix:
               resetTimer || prev.kind !== "connected" ? now : prev.since_unix,
-            client_id: draft.client_id,
+            client_id: currentDraft.client_id,
             socket_path: "/run/user/1000/discord-ipc-0",
           }));
           appendMockLog(
             "ok",
-            `Статус «${draft.details || "Без заголовка"}» отправлен в Discord`,
+            `Статус «${currentDraft.details || "Без заголовка"}» отправлен в Discord`,
           );
           notify(
             resetTimer ? "Статус включен в Discord" : "Статус обновлен в Discord",
@@ -462,7 +512,7 @@ export default function App() {
 
         const next = normalizePersistedState(
           await invoke<PersistedState>("apply_activity", {
-            activity: draft,
+            activity: currentDraft,
             resetTimer,
           }),
         );
@@ -475,10 +525,10 @@ export default function App() {
         notify(String(err), "error");
       }
     },
-    [appendMockLog, clearPendingDraftTimers, draft, notify],
+    [appendMockLog, clearPendingDraftTimers, notify],
   );
 
-  const handleResetTimer = async () => {
+  const handleResetTimer = useCallback(async () => {
     try {
       if (!isTauriRuntime()) {
         const now = Math.floor(Date.now() / 1000);
@@ -495,9 +545,9 @@ export default function App() {
     } catch (err) {
       notify(String(err), "error");
     }
-  };
+  }, [appendMockLog, notify]);
 
-  const handleStopRpc = async () => {
+  const handleStopRpc = useCallback(async () => {
     clearPendingDraftTimers();
     try {
       if (!isTauriRuntime()) {
@@ -512,9 +562,9 @@ export default function App() {
     } catch (err) {
       notify(String(err), "error");
     }
-  };
+  }, [appendMockLog, clearPendingDraftTimers, notify]);
 
-  const handleReconnectRpc = async () => {
+  const handleReconnectRpc = useCallback(async () => {
     clearPendingDraftTimers();
     try {
       if (!isTauriRuntime()) {
@@ -528,7 +578,7 @@ export default function App() {
             avatar_url: null,
           },
           since_unix: now,
-          client_id: draft?.client_id ?? "1102935778570547282",
+          client_id: draftRef.current?.client_id ?? "1412019269562269769",
           socket_path: "/run/user/1000/discord-ipc-0",
         });
         appendMockLog(
@@ -544,9 +594,9 @@ export default function App() {
     } catch (err) {
       notify(String(err), "error");
     }
-  };
+  }, [appendMockLog, clearPendingDraftTimers, notify]);
 
-  const handleClearLogs = async () => {
+  const handleClearLogs = useCallback(async () => {
     try {
       if (isTauriRuntime()) {
         await invoke("clear_rpc_logs");
@@ -556,22 +606,24 @@ export default function App() {
     } catch (err) {
       notify(String(err), "error");
     }
-  };
+  }, [notify]);
 
   const handleSaveToActivePreset = useCallback(async () => {
-    if (!activePreset || !draft) return;
+    const currentPreset = activePresetRef.current;
+    const currentDraft = draftRef.current;
+    if (!currentPreset || !currentDraft) return;
     clearPendingDraftTimers();
     try {
       const updated: Preset = {
-        ...activePreset,
-        activity: draft,
+        ...currentPreset,
+        activity: currentDraft,
       };
       if (!isTauriRuntime()) {
         setPersisted((prev) => {
           if (!prev) return prev;
           return {
             ...prev,
-            current_activity: draft,
+            current_activity: currentDraft,
             presets: prev.presets.map((p) =>
               p.id === updated.id ? updated : p,
             ),
@@ -589,15 +641,30 @@ export default function App() {
     } catch (err) {
       notify(String(err), "error");
     }
-  }, [activePreset, clearPendingDraftTimers, draft, notify]);
+  }, [clearPendingDraftTimers, notify]);
+
+  const handleOpenCreateModal = useCallback(() => {
+    const details = draftRef.current?.details.trim() || "Мой статус";
+    setNewPresetName(details.slice(0, 48));
+    setNewPresetModalOpen(true);
+  }, []);
+
+  const handleOpenRenameModal = useCallback(() => {
+    const current = activePresetRef.current;
+    if (!current) return;
+    setRenamePresetValue(current.name);
+    setRenameModalOpen(true);
+  }, []);
 
   const handleCreateCustomPreset = async () => {
-    if (!draft) return;
+    const currentDraft = draftRef.current;
+    if (!currentDraft) return;
     const cleanName = newPresetName.trim();
     if (!cleanName) {
       notify("Введите название пресета", "error");
       return;
     }
+    clearPendingDraftTimers();
     try {
       const preset: Preset = {
         id: `custom_${Date.now()}`,
@@ -605,7 +672,7 @@ export default function App() {
         builtin: false,
         category: "custom",
         favorite: false,
-        activity: draft,
+        activity: currentDraft,
       };
       if (!isTauriRuntime()) {
         setPersisted((prev) =>
@@ -637,7 +704,8 @@ export default function App() {
   };
 
   const handleRenameActivePreset = async () => {
-    if (!activePreset) return;
+    const currentPreset = activePresetRef.current;
+    if (!currentPreset) return;
     const cleanName = renamePresetValue.trim();
     if (!cleanName) {
       notify("Введите новое название пресета", "error");
@@ -650,7 +718,7 @@ export default function App() {
             ? {
                 ...prev,
                 presets: prev.presets.map((p) =>
-                  p.id === activePreset.id ? { ...p, name: cleanName } : p,
+                  p.id === currentPreset.id ? { ...p, name: cleanName } : p,
                 ),
               }
             : prev,
@@ -662,7 +730,7 @@ export default function App() {
 
       const next = normalizePersistedState(
         await invoke<PersistedState>("rename_preset", {
-          presetId: activePreset.id,
+          presetId: currentPreset.id,
           name: cleanName,
         }),
       );
@@ -674,16 +742,19 @@ export default function App() {
     }
   };
 
-  const handleDuplicateActive = async () => {
-    if (!activePreset || !draft) return;
+  const handleDuplicateActive = useCallback(async () => {
+    const currentPreset = activePresetRef.current;
+    const currentDraft = draftRef.current;
+    if (!currentPreset || !currentDraft) return;
+    clearPendingDraftTimers();
     try {
       const preset: Preset = {
         id: `custom_${Date.now()}`,
-        name: `${activePreset.name} (копия)`,
+        name: `${currentPreset.name} (копия)`,
         builtin: false,
         category: "custom",
         favorite: false,
-        activity: draft,
+        activity: currentDraft,
       };
       if (!isTauriRuntime()) {
         setPersisted((prev) =>
@@ -708,67 +779,89 @@ export default function App() {
     } catch (err) {
       notify(String(err), "error");
     }
-  };
+  }, [clearPendingDraftTimers, notify]);
 
-  const handleDeleteActive = async () => {
-    if (!activePreset || activePreset.builtin) return;
+  const handleDeleteActive = useCallback(async () => {
+    const currentPreset = activePresetRef.current;
+    if (!currentPreset || currentPreset.builtin) return;
     clearPendingDraftTimers();
     try {
       if (!isTauriRuntime()) {
-        setPersisted((prev) => {
-          if (!prev) return prev;
-          const remaining = prev.presets.filter(
-            (p) => p.id !== activePreset.id,
-          );
-          if (remaining.length === 0) return prev;
-          setDraft({ ...remaining[0].activity });
-          return {
-            ...prev,
-            active_preset_id: remaining[0].id,
-            current_activity: { ...remaining[0].activity },
-            presets: remaining,
-          };
+        const prev = persistedRef.current;
+        if (!prev) return;
+        const remaining = prev.presets.filter(
+          (p) => p.id !== currentPreset.id,
+        );
+        if (remaining.length === 0) return;
+        const fallbackActivity = { ...remaining[0].activity };
+        setDraft(fallbackActivity);
+        setPersisted({
+          ...prev,
+          active_preset_id: remaining[0].id,
+          current_activity: fallbackActivity,
+          presets: remaining,
         });
-        notify(`Пресет «${activePreset.name}» удален`, "ok");
+        notify(`Пресет «${currentPreset.name}» удален`, "ok");
         return;
       }
 
       const next = normalizePersistedState(
         await invoke<PersistedState>("delete_preset", {
-          presetId: activePreset.id,
+          presetId: currentPreset.id,
         }),
       );
       setPersisted(next);
       setDraft(next.current_activity);
-      notify(`Пресет «${activePreset.name}» удален`, "ok");
+      notify(`Пресет «${currentPreset.name}» удален`, "ok");
     } catch (err) {
       notify(String(err), "error");
     }
-  };
+  }, [clearPendingDraftTimers, notify]);
 
-  const handleResetBuiltin = async () => {
-    if (!activePreset || !activePreset.builtin) return;
+  const handleResetBuiltin = useCallback(async () => {
+    const currentPreset = activePresetRef.current;
+    if (!currentPreset || !currentPreset.builtin) return;
     clearPendingDraftTimers();
     try {
       if (!isTauriRuntime()) {
-        notify(`Пресет «${activePreset.name}» уже в исходном виде`, "ok");
+        const factory = createMockPresets().find(
+          (p) => p.id === currentPreset.id,
+        );
+        if (factory) {
+          const freshActivity = { ...factory.activity };
+          setDraft(freshActivity);
+          setPersisted((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  current_activity: freshActivity,
+                  presets: prev.presets.map((p) =>
+                    p.id === factory.id
+                      ? { ...factory, favorite: p.favorite }
+                      : p,
+                  ),
+                }
+              : prev,
+          );
+        }
+        notify(`Пресет «${currentPreset.name}» сброшен к исходному`, "ok");
         return;
       }
 
       const next = normalizePersistedState(
         await invoke<PersistedState>("reset_builtin_preset", {
-          presetId: activePreset.id,
+          presetId: currentPreset.id,
         }),
       );
       setPersisted(next);
       setDraft(next.current_activity);
-      notify(`Пресет «${activePreset.name}» сброшен к исходному`, "ok");
+      notify(`Пресет «${currentPreset.name}» сброшен к исходному`, "ok");
     } catch (err) {
       notify(String(err), "error");
     }
-  };
+  }, [clearPendingDraftTimers, notify]);
 
-  const handleExportPresets = async () => {
+  const handleExportPresets = useCallback(async () => {
     if (!isTauriRuntime()) {
       notify(
         "Экспорт в JSON-файл доступен в настольном приложении VibeCord",
@@ -793,9 +886,9 @@ export default function App() {
         "error",
       );
     }
-  };
+  }, [notify]);
 
-  const handleImportPresets = async () => {
+  const handleImportPresets = useCallback(async () => {
     if (!isTauriRuntime()) {
       notify(
         "Импорт из JSON-файла доступен в настольном приложении VibeCord",
@@ -827,55 +920,58 @@ export default function App() {
         "error",
       );
     }
-  };
+  }, [clearPendingDraftTimers, notify]);
 
-  const handleUpdateRotation = async (rotation: RotationConfig) => {
-    try {
-      if (!isTauriRuntime()) {
-        setPersisted((prev) => (prev ? { ...prev, rotation } : prev));
-        return;
+  const handleUpdateRotation = useCallback(
+    async (rotation: RotationConfig) => {
+      try {
+        if (!isTauriRuntime()) {
+          setPersisted((prev) => (prev ? { ...prev, rotation } : prev));
+          return;
+        }
+
+        const next = normalizePersistedState(
+          await invoke<PersistedState>("update_rotation", { rotation }),
+        );
+        setPersisted(next);
+      } catch (err) {
+        notify(String(err), "error");
       }
+    },
+    [notify],
+  );
 
-      const next = normalizePersistedState(
-        await invoke<PersistedState>("update_rotation", { rotation }),
-      );
-      setPersisted(next);
-    } catch (err) {
-      notify(String(err), "error");
-    }
-  };
-
-  const handleTriggerRotationNext = async () => {
+  const handleTriggerRotationNext = useCallback(async () => {
     clearPendingDraftTimers();
     try {
       if (!isTauriRuntime()) {
-        setPersisted((prev) => {
-          if (!prev || prev.presets.length === 0) return prev;
-          const pool =
-            prev.rotation.preset_ids.length > 0
-              ? prev.presets.filter((p) =>
-                  prev.rotation.preset_ids.includes(p.id),
-                )
-              : prev.presets;
-          const effectivePool = pool.length > 0 ? pool : prev.presets;
-          const curIdx = effectivePool.findIndex(
-            (p) => p.id === prev.active_preset_id,
-          );
-          const nextPreset =
-            effectivePool[(curIdx + 1) % effectivePool.length] ??
-            effectivePool[0];
-          setDraft({ ...nextPreset.activity });
-          appendMockLog(
-            "info",
-            `Автосмена: переключено на «${nextPreset.name}»`,
-          );
-          notify(`Переключено на «${nextPreset.name}»`, "ok");
-          return {
-            ...prev,
-            active_preset_id: nextPreset.id,
-            current_activity: { ...nextPreset.activity },
-          };
+        const prev = persistedRef.current;
+        if (!prev || prev.presets.length === 0) return;
+        const pool =
+          prev.rotation.preset_ids.length > 0
+            ? prev.presets.filter((p) =>
+                prev.rotation.preset_ids.includes(p.id),
+              )
+            : prev.presets;
+        const effectivePool = pool.length > 0 ? pool : prev.presets;
+        const curIdx = effectivePool.findIndex(
+          (p) => p.id === prev.active_preset_id,
+        );
+        const nextPreset =
+          effectivePool[(curIdx + 1) % effectivePool.length] ??
+          effectivePool[0];
+        const freshActivity = { ...nextPreset.activity };
+        setDraft(freshActivity);
+        setPersisted({
+          ...prev,
+          active_preset_id: nextPreset.id,
+          current_activity: freshActivity,
         });
+        appendMockLog(
+          "info",
+          `Автосмена: переключено на «${nextPreset.name}»`,
+        );
+        notify(`Переключено на «${nextPreset.name}»`, "ok");
         return;
       }
 
@@ -894,71 +990,93 @@ export default function App() {
     } catch (err) {
       notify(String(err), "error");
     }
-  };
+  }, [appendMockLog, clearPendingDraftTimers, notify]);
 
-  const handleUpdateSettings = async (settings: AppSettings) => {
-    if (!settings.live_auto_apply && liveApplyTimerRef.current !== null) {
-      window.clearTimeout(liveApplyTimerRef.current);
-      liveApplyTimerRef.current = null;
-      setLiveSyncing(false);
-    }
+  const handleUpdateSettings = useCallback(
+    async (settings: AppSettings) => {
+      if (!settings.live_auto_apply && liveApplyTimerRef.current !== null) {
+        draftEpochRef.current += 1;
+        window.clearTimeout(liveApplyTimerRef.current);
+        liveApplyTimerRef.current = null;
+        setLiveSyncing(false);
+      }
 
-    try {
+      try {
+        if (!isTauriRuntime()) {
+          setPersisted((prev) => (prev ? { ...prev, settings } : prev));
+          return;
+        }
+
+        const next = normalizePersistedState(
+          await invoke<PersistedState>("update_settings", { settings }),
+        );
+        setPersisted(next);
+      } catch (err) {
+        notify(String(err), "error");
+      }
+    },
+    [notify],
+  );
+
+  const handleToggleAutostart = useCallback(
+    async (enabled: boolean) => {
       if (!isTauriRuntime()) {
-        setPersisted((prev) => (prev ? { ...prev, settings } : prev));
+        setAutostartEnabled(enabled);
+        notify(
+          enabled
+            ? "Автозапуск с системой включен"
+            : "Автозапуск с системой выключен",
+          "ok",
+        );
         return;
       }
 
-      const next = normalizePersistedState(
-        await invoke<PersistedState>("update_settings", { settings }),
-      );
-      setPersisted(next);
-    } catch (err) {
-      notify(String(err), "error");
-    }
-  };
-
-  const handleToggleAutostart = async (enabled: boolean) => {
-    if (!isTauriRuntime()) {
-      setAutostartEnabled(enabled);
-      notify(
-        enabled
-          ? "Автозапуск с системой включен"
-          : "Автозапуск с системой выключен",
-        "ok",
-      );
-      return;
-    }
-
-    setAutostartBusy(true);
-    try {
-      if (enabled) {
-        await enableAutostart();
-      } else {
-        await disableAutostart();
+      setAutostartBusy(true);
+      try {
+        if (enabled) {
+          await enableAutostart();
+        } else {
+          await disableAutostart();
+        }
+        setAutostartEnabled(enabled);
+        notify(
+          enabled
+            ? "Автозапуск с системой включен"
+            : "Автозапуск с системой выключен",
+          "ok",
+        );
+      } catch (err) {
+        notify(`Не удалось изменить автозапуск: ${String(err)}`, "error");
+      } finally {
+        setAutostartBusy(false);
       }
-      setAutostartEnabled(enabled);
-      notify(
-        enabled
-          ? "Автозапуск с системой включен"
-          : "Автозапуск с системой выключен",
-        "ok",
-      );
-    } catch (err) {
-      notify(`Не удалось изменить автозапуск: ${String(err)}`, "error");
-    } finally {
-      setAutostartBusy(false);
-    }
-  };
+    },
+    [notify],
+  );
 
-  const handleInstallUpdate = async () => {
+  const handleOpenUpdater = useCallback(() => {
+    setUpdateModalOpen(true);
+    if (!updateInfoRef.current) {
+      void checkUpdatesNow(true);
+    }
+  }, [checkUpdatesNow]);
+
+  const handleHideToTray = useCallback(() => {
+    if (isTauriRuntime()) {
+      void invoke("hide_to_tray");
+    } else {
+      notify("Сворачивание в трей доступно в настольном приложении", "ok");
+    }
+  }, [notify]);
+
+  const handleInstallUpdate = useCallback(async () => {
     if (!isTauriRuntime()) return;
     setInstallingUpdate(true);
     setUpdateError(null);
     setUpdateProgress({
       stage: "downloading",
       downloaded_bytes: 0,
-      total_bytes: updateInfo?.asset_size ?? null,
+      total_bytes: updateInfoRef.current?.asset_size ?? null,
       percent: 0,
       message: "Подготовка загрузки...",
     });
@@ -970,12 +1088,12 @@ export default function App() {
     } finally {
       setInstallingUpdate(false);
     }
-  };
+  }, []);
 
-  const handleRestartAfterUpdate = async () => {
+  const handleRestartAfterUpdate = useCallback(async () => {
     if (!isTauriRuntime()) return;
     await invoke("restart_after_update");
-  };
+  }, []);
 
   // Global keyboard shortcuts: Ctrl+Enter, Ctrl+S, Ctrl+K, Escape
   useEffect(() => {
@@ -995,7 +1113,7 @@ export default function App() {
 
       if (mod && e.key === "Enter") {
         e.preventDefault();
-        void handleStartOrUpdate(rpcStatus.kind !== "connected");
+        void handleStartOrUpdate(rpcStatusRef.current.kind !== "connected");
         return;
       }
 
@@ -1023,7 +1141,6 @@ export default function App() {
     installingUpdate,
     newPresetModalOpen,
     renameModalOpen,
-    rpcStatus.kind,
     updateModalOpen,
   ]);
 
@@ -1044,19 +1161,8 @@ export default function App() {
         liveSyncing={liveSyncing}
         updateInfo={updateInfo}
         checkingUpdate={checkingUpdate}
-        onOpenUpdater={() => {
-          setUpdateModalOpen(true);
-          if (!updateInfo) {
-            void checkUpdatesNow(true);
-          }
-        }}
-        onHideToTray={() => {
-          if (isTauriRuntime()) {
-            void invoke("hide_to_tray");
-          } else {
-            notify("Сворачивание в трей доступно в настольном приложении", "ok");
-          }
-        }}
+        onOpenUpdater={handleOpenUpdater}
+        onHideToTray={handleHideToTray}
       />
 
       <main className="flex-1 overflow-y-auto px-5 py-4">
@@ -1098,18 +1204,18 @@ export default function App() {
                     >
                       <Icon className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>{tab.label}</span>
-                      {tab.id === "rotation" && persisted.rotation.enabled && (
+                      {tab.id === "rotation" && persisted.rotation.enabled ? (
                         <span
                           aria-label="Автосмена активна"
                           className="h-2 w-2 rounded-full bg-[#23A55A]"
                         />
-                      )}
-                      {tab.id === "system" && rpcStatus.kind === "error" && (
+                      ) : null}
+                      {tab.id === "system" && rpcStatus.kind === "error" ? (
                         <span
                           aria-label="Есть ошибка подключения"
                           className="h-2 w-2 rounded-full bg-[#ED4245]"
                         />
-                      )}
+                      ) : null}
                     </button>
                   );
                 })}
@@ -1117,7 +1223,7 @@ export default function App() {
             </nav>
 
             {/* Tab Panel: Studio */}
-            {activeTab === "studio" && (
+            {activeTab === "studio" ? (
               <div
                 id="studio-panel-studio"
                 role="tabpanel"
@@ -1129,23 +1235,16 @@ export default function App() {
                   activePresetId={persisted.active_preset_id}
                   hasUnsavedChanges={hasUnsavedChanges}
                   searchInputRef={searchInputRef}
-                  onSelect={(id) => void handleSelectPreset(id)}
-                  onToggleFavorite={(id) => void handleToggleFavorite(id)}
-                  onCreateNew={() => {
-                    setNewPresetName(draft.details.trim() || "Мой статус");
-                    setNewPresetModalOpen(true);
-                  }}
-                  onSaveToActive={() => void handleSaveToActivePreset()}
-                  onRenameActive={() => {
-                    if (!activePreset) return;
-                    setRenamePresetValue(activePreset.name);
-                    setRenameModalOpen(true);
-                  }}
-                  onDuplicateActive={() => void handleDuplicateActive()}
-                  onExportPresets={() => void handleExportPresets()}
-                  onImportPresets={() => void handleImportPresets()}
-                  onDeleteActive={() => void handleDeleteActive()}
-                  onResetBuiltin={() => void handleResetBuiltin()}
+                  onSelect={handleSelectPreset}
+                  onToggleFavorite={handleToggleFavorite}
+                  onCreateNew={handleOpenCreateModal}
+                  onSaveToActive={handleSaveToActivePreset}
+                  onRenameActive={handleOpenRenameModal}
+                  onDuplicateActive={handleDuplicateActive}
+                  onExportPresets={handleExportPresets}
+                  onImportPresets={handleImportPresets}
+                  onDeleteActive={handleDeleteActive}
+                  onResetBuiltin={handleResetBuiltin}
                 />
 
                 <ActivityEditor
@@ -1155,10 +1254,10 @@ export default function App() {
                   onNotify={notify}
                 />
               </div>
-            )}
+            ) : null}
 
             {/* Tab Panel: Rotation */}
-            {activeTab === "rotation" && (
+            {activeTab === "rotation" ? (
               <div
                 id="studio-panel-rotation"
                 role="tabpanel"
@@ -1169,32 +1268,34 @@ export default function App() {
                   activePresetId={persisted.active_preset_id}
                   rotation={persisted.rotation}
                   isConnected={rpcStatus.kind === "connected"}
-                  onUpdateRotation={(r) => void handleUpdateRotation(r)}
-                  onTriggerNext={() => void handleTriggerRotationNext()}
+                  onUpdateRotation={handleUpdateRotation}
+                  onTriggerNext={handleTriggerRotationNext}
                 />
               </div>
-            )}
+            ) : null}
 
             {/* Tab Panel: System & IPC Diagnostics */}
-            {activeTab === "system" && (
+            {activeTab === "system" ? (
               <div
                 id="studio-panel-system"
                 role="tabpanel"
                 aria-labelledby="studio-tab-system"
               >
                 <SystemPanel
+                  appVersion={appVersion}
                   settings={persisted.settings}
                   autostartEnabled={autostartEnabled}
                   autostartBusy={autostartBusy}
                   rpcStatus={rpcStatus}
                   logs={rpcLogs}
-                  onUpdateSettings={(s) => void handleUpdateSettings(s)}
-                  onToggleAutostart={(en) => void handleToggleAutostart(en)}
-                  onReconnectRpc={() => void handleReconnectRpc()}
-                  onClearLogs={() => void handleClearLogs()}
+                  onUpdateSettings={handleUpdateSettings}
+                  onToggleAutostart={handleToggleAutostart}
+                  onReconnectRpc={handleReconnectRpc}
+                  onClearLogs={handleClearLogs}
+                  onNotify={notify}
                 />
               </div>
-            )}
+            ) : null}
           </div>
 
           {/* Persistent Sticky Right Column: Live Discord Profile Preview */}
@@ -1205,20 +1306,21 @@ export default function App() {
               customAppName={customAppName}
               liveAutoApply={persisted.settings.live_auto_apply}
               liveSyncing={liveSyncing}
-              onStartOrUpdate={(reset) => void handleStartOrUpdate(reset)}
-              onResetTimer={() => void handleResetTimer()}
-              onStop={() => void handleStopRpc()}
+              onStartOrUpdate={handleStartOrUpdate}
+              onResetTimer={handleResetTimer}
+              onStop={handleStopRpc}
             />
           </aside>
         </div>
       </main>
 
       {/* New Preset Modal */}
-      {newPresetModalOpen && (
+      {newPresetModalOpen ? (
         <div
           role="dialog"
           aria-modal="true"
           aria-labelledby="new-preset-title"
+          onKeyDown={(e) => trapDialogTabKey(e, e.currentTarget)}
           onClick={(e) => {
             if (e.target === e.currentTarget) setNewPresetModalOpen(false);
           }}
@@ -1251,7 +1353,7 @@ export default function App() {
                 if (e.key === "Enter") void handleCreateCustomPreset();
                 if (e.key === "Escape") setNewPresetModalOpen(false);
               }}
-              placeholder="Например: Ночной рефакторинг"
+              placeholder="Например: Жук-лимитоед на дежурстве"
               className="vc-input w-full rounded-lg px-3 py-2 text-sm"
             />
             <div className="mt-4 flex justify-end gap-2">
@@ -1272,14 +1374,15 @@ export default function App() {
             </div>
           </div>
         </div>
-      )}
+      ) : null}
 
       {/* Rename Preset Modal */}
-      {renameModalOpen && activePreset && (
+      {renameModalOpen && activePreset ? (
         <div
           role="dialog"
           aria-modal="true"
           aria-labelledby="rename-preset-title"
+          onKeyDown={(e) => trapDialogTabKey(e, e.currentTarget)}
           onClick={(e) => {
             if (e.target === e.currentTarget) setRenameModalOpen(false);
           }}
@@ -1332,7 +1435,7 @@ export default function App() {
             </div>
           </div>
         </div>
-      )}
+      ) : null}
 
       {/* In-App Update Modal */}
       <UpdateModal
@@ -1345,12 +1448,12 @@ export default function App() {
         error={updateError}
         onClose={() => setUpdateModalOpen(false)}
         onCheckNow={() => void checkUpdatesNow(false)}
-        onInstallNow={() => void handleInstallUpdate()}
-        onRestartNow={() => void handleRestartAfterUpdate()}
+        onInstallNow={handleInstallUpdate}
+        onRestartNow={handleRestartAfterUpdate}
       />
 
       {/* Toast Notification */}
-      {toast && (
+      {toast ? (
         <div
           role="status"
           aria-live="polite"
@@ -1362,7 +1465,7 @@ export default function App() {
         >
           {toast.text}
         </div>
-      )}
+      ) : null}
     </div>
   );
 }

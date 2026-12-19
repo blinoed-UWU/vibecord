@@ -1,5 +1,7 @@
 use std::collections::HashSet;
+use std::ffi::OsString;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
@@ -26,15 +28,61 @@ pub fn default_state_path() -> Result<PathBuf> {
     Ok(base.join(APP_DIR_NAME).join(STATE_FILE_NAME))
 }
 
+/// Build the backup path `<filename>.corrupt.bak` (e.g. `state.json.corrupt.bak`)
+/// used when recovering from a truncated or corrupted state file.
+pub fn corrupt_backup_path(path: &Path) -> PathBuf {
+    let mut file_name = path
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_else(|| OsString::from(STATE_FILE_NAME));
+    file_name.push(".corrupt.bak");
+    path.with_file_name(file_name)
+}
+
+fn backup_corrupt_state_file(path: &Path, reason: &str) {
+    let backup = corrupt_backup_path(path);
+    let backed_up = fs::rename(path, &backup)
+        .or_else(|_| fs::copy(path, &backup).map(|_| ()))
+        .is_ok();
+
+    if backed_up {
+        eprintln!(
+            "Предупреждение: файл состояния {} поврежден ({reason}); резервная копия сохранена в {}, загружены настройки по умолчанию.",
+            path.display(),
+            backup.display()
+        );
+    } else {
+        eprintln!(
+            "Предупреждение: файл состояния {} поврежден ({reason}); не удалось создать резервную копию {}, загружены настройки по умолчанию.",
+            path.display(),
+            backup.display()
+        );
+    }
+}
+
 pub fn load_state_from_path_with_migration(path: &Path) -> Result<(PersistedState, bool)> {
     if !path.exists() {
         return Ok((default_state(), false));
     }
 
-    let raw = fs::read_to_string(path)
+    let raw_bytes = fs::read(path)
         .with_context(|| format!("не удалось прочитать файл состояния {}", path.display()))?;
-    let mut loaded: PersistedState = serde_json::from_str(&raw)
-        .with_context(|| format!("поврежден JSON файла состояния {}", path.display()))?;
+
+    let raw_str = match std::str::from_utf8(&raw_bytes) {
+        Ok(s) => s,
+        Err(utf8_err) => {
+            backup_corrupt_state_file(path, &format!("некорректный UTF-8: {utf8_err}"));
+            return Ok((default_state(), true));
+        }
+    };
+
+    let mut loaded: PersistedState = match serde_json::from_str(raw_str) {
+        Ok(parsed) => parsed,
+        Err(json_err) => {
+            backup_corrupt_state_file(path, &format!("ошибка разбора JSON: {json_err}"));
+            return Ok((default_state(), true));
+        }
+    };
 
     let migrated = merge_missing_builtins(&mut loaded);
     Ok((loaded, migrated))
@@ -47,20 +95,57 @@ pub fn load_state_from_path(path: &Path) -> Result<PersistedState> {
 
 pub fn save_state_to_path(path: &Path, state: &PersistedState) -> Result<()> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).with_context(|| {
-            format!(
-                "не удалось создать директорию конфигурации {}",
-                parent.display()
-            )
-        })?;
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).with_context(|| {
+                format!(
+                    "не удалось создать директорию конфигурации {}",
+                    parent.display()
+                )
+            })?;
+        }
     }
 
-    let tmp_path = path.with_extension("json.tmp");
-    let serialized = serde_json::to_string_pretty(state).context("ошибка сериализации состояния")?;
-    fs::write(&tmp_path, serialized)
-        .with_context(|| format!("не удалось записать временный файл {}", tmp_path.display()))?;
-    fs::rename(&tmp_path, path)
-        .with_context(|| format!("не удалось сохранить файл состояния {}", path.display()))?;
+    let tmp_name = format!(
+        ".{}.{}.tmp",
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(STATE_FILE_NAME),
+        Uuid::new_v4().simple()
+    );
+    let tmp_path = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.join(tmp_name),
+        _ => PathBuf::from(tmp_name),
+    };
+
+    let serialized =
+        serde_json::to_string_pretty(state).context("ошибка сериализации состояния")?;
+
+    let write_res: Result<()> = (|| {
+        let mut file = fs::File::create(&tmp_path).with_context(|| {
+            format!("не удалось создать временный файл {}", tmp_path.display())
+        })?;
+        file.write_all(serialized.as_bytes()).with_context(|| {
+            format!("не удалось записать временный файл {}", tmp_path.display())
+        })?;
+        file.sync_all().with_context(|| {
+            format!(
+                "не удалось синхронизировать временный файл {}",
+                tmp_path.display()
+            )
+        })?;
+        Ok(())
+    })();
+
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    if let Err(err) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err)
+            .with_context(|| format!("не удалось сохранить файл состояния {}", path.display()));
+    }
     Ok(())
 }
 
@@ -120,7 +205,9 @@ pub fn merge_missing_builtins(state: &mut PersistedState) -> bool {
         .iter()
         .any(|p| p.id == state.active_preset_id)
     {
-        state.active_preset_id = state.presets[0].id.clone();
+        if let Some(first) = state.presets.first() {
+            state.active_preset_id = first.id.clone();
+        }
     }
 
     // Sanitize rotation settings (drop non-existent IDs & deduplicate)
@@ -267,16 +354,61 @@ mod tests {
         assert_eq!(state.presets[0].name, "Вайбкожу (ChatGPT)");
         assert_eq!(state.presets[0].category, "ai");
         assert!(state.presets[0].favorite);
-        assert_eq!(state.presets[1].id, "gemini_vibe");
+        assert_eq!(state.presets[1].id, "limit_bug");
+        assert_eq!(state.presets[1].name, "Жук-лимитоед");
         assert!(state.presets[1].favorite);
-        assert_eq!(state.presets[2].id, "claude_vibe");
+        assert_eq!(state.presets[2].id, "antigravity_swarm");
         assert!(state.presets[2].favorite);
-        assert_eq!(state.presets[3].id, "cursor_tab");
-        assert_eq!(state.presets.len(), 14);
+        assert_eq!(state.presets[3].id, "gemini_vibe");
+        assert!(state.presets[3].favorite);
+        assert_eq!(state.presets[4].id, "claude_vibe");
+        assert!(state.presets[4].favorite);
+        assert_eq!(state.presets.len(), 22);
         assert_eq!(state.settings.accent_theme, "blurple");
         assert!(!state.settings.live_auto_apply);
         assert!(!state.rotation.enabled);
         assert_eq!(state.rotation.interval_minutes, 15);
+    }
+
+    #[test]
+    fn recovers_from_corrupt_or_truncated_state_json_with_backup() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("state.json");
+        let expected_bak = dir.path().join("state.json.corrupt.bak");
+
+        // Case 1: truncated JSON (e.g. power loss mid-write)
+        let truncated_payload = r#"{"active_preset_id": "limit_bug", "current_activity": {"client_id":"#;
+        fs::write(&path, truncated_payload).expect("write truncated state.json");
+
+        let (recovered, needs_resave) =
+            load_state_from_path_with_migration(&path).expect("recover from truncated state.json");
+        assert!(needs_resave);
+        assert_eq!(recovered.presets.len(), 22);
+        assert_eq!(recovered.active_preset_id, "vibecode");
+        assert!(expected_bak.exists());
+        assert_eq!(
+            fs::read_to_string(&expected_bak).expect("read corrupt bak"),
+            truncated_payload
+        );
+
+        // Save recovered state cleanly and verify reload has no further migration
+        save_state_to_path(&path, &recovered).expect("save recovered state");
+        let (reloaded, migrated_again) =
+            load_state_from_path_with_migration(&path).expect("reload clean state");
+        assert!(!migrated_again);
+        assert_eq!(reloaded.presets.len(), 22);
+
+        // Case 2: invalid UTF-8 bytes
+        let invalid_utf8 = [0xFF_u8, 0xFE, 0x00, 0x7B];
+        fs::write(&path, invalid_utf8).expect("write invalid utf8");
+        let (recovered_utf8, needs_resave_utf8) =
+            load_state_from_path_with_migration(&path).expect("recover from invalid utf8");
+        assert!(needs_resave_utf8);
+        assert_eq!(recovered_utf8.presets.len(), 22);
+        assert_eq!(
+            fs::read(&expected_bak).expect("read binary corrupt bak"),
+            invalid_utf8
+        );
     }
 
     #[test]
@@ -318,12 +450,13 @@ mod tests {
         assert!(migrated);
         assert_eq!(reloaded.active_preset_id, "my_custom");
         assert_eq!(reloaded.presets[0].id, "vibecode");
-        assert_eq!(reloaded.presets[1].id, "gemini_vibe");
-        assert_eq!(reloaded.presets[2].id, "claude_vibe");
+        assert_eq!(reloaded.presets[1].id, "limit_bug");
+        assert_eq!(reloaded.presets[2].id, "antigravity_swarm");
+        assert_eq!(reloaded.presets[3].id, "gemini_vibe");
         assert!(reloaded.presets.iter().any(|p| p.id == "my_custom"));
-        assert!(reloaded.presets.iter().any(|p| p.id == "night_lofi"));
+        assert!(reloaded.presets.iter().any(|p| p.id == "afk_tea_ceremony"));
         assert!(reloaded.presets.iter().any(|p| p.id == "ranked_tilt"));
-        assert_eq!(reloaded.presets.len(), 15);
+        assert_eq!(reloaded.presets.len(), 23);
 
         // Second pass must be a no-op
         assert!(!merge_missing_builtins(&mut reloaded));
@@ -334,7 +467,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let path = dir.path().join("v1_state.json");
 
-        // Realistic v1.0/v1.1 JSON without v2.0 fields (no category, favorite, party_*, rotation, live_auto_apply, accent_theme)
+        // Realistic v1.0/v1.1 JSON without v2.x fields
         let v1_json = serde_json::json!({
             "active_preset_id": "bugfix",
             "current_activity": {
@@ -409,7 +542,7 @@ mod tests {
 
         let (mut state, migrated) = load_state_from_path_with_migration(&path).expect("migrate");
         assert!(migrated);
-        assert_eq!(state.presets.len(), 14);
+        assert_eq!(state.presets.len(), 22);
         assert_eq!(state.active_preset_id, "bugfix");
         assert_eq!(state.settings.accent_theme, "blurple");
         assert!(state.settings.start_minimized);
@@ -421,6 +554,10 @@ mod tests {
         assert_eq!(vibecode.category, "ai");
         assert!(vibecode.favorite);
         assert_eq!(vibecode.activity.details, "Вайбкожу (отредактировано юзером)");
+
+        let limit_bug = state.presets.iter().find(|p| p.id == "limit_bug").expect("limit_bug");
+        assert_eq!(limit_bug.name, "Жук-лимитоед");
+        assert!(limit_bug.favorite);
 
         let bugfix = state.presets.iter().find(|p| p.id == "bugfix").expect("bugfix");
         assert_eq!(bugfix.name, "Мой багфикс");

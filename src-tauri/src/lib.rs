@@ -1,4 +1,5 @@
 pub mod discord_rpc;
+pub mod http_client;
 pub mod image_upload;
 pub mod models;
 pub mod presets;
@@ -15,6 +16,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_autostart::MacosLauncher;
+use tokio::sync::Notify;
 
 use crate::discord_rpc::{unix_now, RpcManager};
 use crate::models::{
@@ -37,6 +39,7 @@ pub struct AppState {
     pub rpc_logs: Arc<Mutex<VecDeque<RpcLogEntry>>>,
     pub latest_update: Mutex<Option<UpdateCheckResult>>,
     pub last_rotation_at: Mutex<Instant>,
+    pub rotation_notify: Arc<Notify>,
     pub rotation_counter: AtomicU64,
     pub single_instance: SingleInstanceGuard,
 }
@@ -46,10 +49,19 @@ impl AppState {
         save_state_to_path(&self.state_path, guard).map_err(|e| e.to_string())
     }
 
-    fn reset_rotation_clock(&self) {
+    fn reset_rotation_clock_quiet(&self) {
         if let Ok(mut ts) = self.last_rotation_at.lock() {
             *ts = Instant::now();
         }
+    }
+
+    fn reset_rotation_clock(&self) {
+        self.reset_rotation_clock_quiet();
+        self.rotation_notify.notify_one();
+    }
+
+    fn notify_rotation(&self) {
+        self.rotation_notify.notify_one();
     }
 
     fn next_rotation_seed(&self) -> u64 {
@@ -58,6 +70,34 @@ impl AppState {
             .map_or(0, |d| d.as_nanos() as u64);
         let step = self.rotation_counter.fetch_add(1, Ordering::Relaxed);
         nanos ^ step.wrapping_mul(0x517C_C1B7_2722_0A95)
+    }
+}
+
+/// Event-driven wait primitive for the auto-rotation background loop:
+/// - When `!enabled` or `!rpc_active`, parks indefinitely on `notify.notified()` (0.00% CPU wakeups).
+/// - When active, races `tokio::time::sleep(remaining)` against `notify.notified()` via `tokio::select!`
+///   so interval edits or preset switches take effect immediately without waiting for an old sleep.
+///
+/// Returns `true` when the rotation interval elapsed, or `false` when woken by a state notification.
+pub(crate) async fn wait_rotation_tick(
+    notify: &Notify,
+    enabled: bool,
+    rpc_active: bool,
+    remaining: Option<Duration>,
+) -> bool {
+    if !enabled || !rpc_active {
+        notify.notified().await;
+        return false;
+    }
+
+    match remaining {
+        Some(dur) if !dur.is_zero() => {
+            tokio::select! {
+                () = tokio::time::sleep(dur) => true,
+                () = notify.notified() => false,
+            }
+        }
+        _ => true,
     }
 }
 
@@ -158,7 +198,7 @@ fn advance_rotation_with_state(
         (guard.clone(), found.name, found.activity)
     };
 
-    state.reset_rotation_clock();
+    state.reset_rotation_clock_quiet();
     if state.rpc.is_active() {
         state.rpc.apply(activity, true);
     }
@@ -193,6 +233,7 @@ pub(crate) fn toggle_rpc_inner(app: &AppHandle) {
     } else if let Ok(guard) = state.persisted.lock() {
         state.rpc.apply(guard.current_activity.clone(), true);
     }
+    state.notify_rotation();
     tray::refresh_tray_menu(app);
 }
 
@@ -263,6 +304,7 @@ fn apply_activity(
         guard.clone()
     };
     state.rpc.apply(activity, reset_timer);
+    state.notify_rotation();
     tray::refresh_tray_menu(&app);
     Ok(snapshot)
 }
@@ -270,6 +312,7 @@ fn apply_activity(
 #[tauri::command]
 fn disconnect_rpc(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     state.rpc.disconnect();
+    state.notify_rotation();
     tray::refresh_tray_menu(&app);
     Ok(())
 }
@@ -288,6 +331,7 @@ fn reconnect_rpc(app: AppHandle, state: State<'_, AppState>) -> Result<(), Strin
         .ok()
         .map(|guard| guard.current_activity.clone());
     state.rpc.force_reconnect(fallback);
+    state.notify_rotation();
     tray::refresh_tray_menu(&app);
     Ok(())
 }
@@ -689,6 +733,9 @@ pub fn run(start_minimized_cli: bool, single_instance: SingleInstanceGuard) {
             let rpc = RpcManager::new(
                 Arc::new(move |status| {
                     let _ = app_handle_for_rpc.emit("rpc://status", &status);
+                    if let Some(st) = app_handle_for_rpc.try_state::<AppState>() {
+                        st.notify_rotation();
+                    }
                     tray::refresh_tray_menu(&app_handle_for_rpc);
                 }),
                 Arc::new(move |entry| {
@@ -705,6 +752,8 @@ pub fn run(start_minimized_cli: bool, single_instance: SingleInstanceGuard) {
             let should_start_minimized =
                 start_minimized_cli || initial_persisted.settings.start_minimized;
             let initial_activity = initial_persisted.current_activity.clone();
+            let rotation_notify = Arc::new(Notify::new());
+            let rotation_notify_for_task = Arc::clone(&rotation_notify);
 
             app.manage(AppState {
                 persisted: Mutex::new(initial_persisted),
@@ -713,6 +762,7 @@ pub fn run(start_minimized_cli: bool, single_instance: SingleInstanceGuard) {
                 rpc_logs,
                 latest_update: Mutex::new(None),
                 last_rotation_at: Mutex::new(Instant::now()),
+                rotation_notify,
                 rotation_counter: AtomicU64::new(1),
                 single_instance,
             });
@@ -730,41 +780,63 @@ pub fn run(start_minimized_cli: bool, single_instance: SingleInstanceGuard) {
             if should_auto_connect {
                 let state = app.state::<AppState>();
                 state.rpc.apply(initial_activity, true);
+                state.notify_rotation();
             }
 
-            // Background auto-rotation task
+            // Event-driven zero-polling background auto-rotation task
             let rotation_handle = app_handle.clone();
             tauri::async_runtime::spawn(async move {
                 loop {
-                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    let (enabled, rpc_active, remaining) = {
+                        let Some(state) = rotation_handle.try_state::<AppState>() else {
+                            break;
+                        };
+                        let (enabled, interval_minutes) = match state.persisted.lock() {
+                            Ok(guard) => (
+                                guard.rotation.enabled,
+                                guard.rotation.interval_minutes.clamp(1, 1440),
+                            ),
+                            Err(_) => (false, 15),
+                        };
+                        let rpc_active = state.rpc.is_active();
+
+                        if !enabled || !rpc_active {
+                            state.reset_rotation_clock_quiet();
+                            (enabled, rpc_active, None)
+                        } else {
+                            let interval =
+                                Duration::from_secs(u64::from(interval_minutes) * 60);
+                            let elapsed = state
+                                .last_rotation_at
+                                .lock()
+                                .map(|ts| ts.elapsed())
+                                .unwrap_or(Duration::ZERO);
+                            (enabled, rpc_active, Some(interval.saturating_sub(elapsed)))
+                        }
+                    };
+
+                    let timer_elapsed = wait_rotation_tick(
+                        &rotation_notify_for_task,
+                        enabled,
+                        rpc_active,
+                        remaining,
+                    )
+                    .await;
+
+                    if !timer_elapsed {
+                        continue;
+                    }
+
                     let Some(state) = rotation_handle.try_state::<AppState>() else {
                         break;
                     };
-                    let (enabled, interval_minutes) = match state.persisted.lock() {
-                        Ok(guard) => (
-                            guard.rotation.enabled,
-                            guard.rotation.interval_minutes.clamp(1, 1440),
-                        ),
-                        Err(_) => continue,
-                    };
-
-                    if !enabled {
-                        state.reset_rotation_clock();
-                        continue;
-                    }
-
-                    if !state.rpc.is_active() {
-                        continue;
-                    }
-
-                    let interval = Duration::from_secs(u64::from(interval_minutes) * 60);
-                    let is_due = state
-                        .last_rotation_at
+                    let should_advance = state
+                        .persisted
                         .lock()
-                        .map(|ts| ts.elapsed() >= interval)
-                        .unwrap_or(false);
-
-                    if is_due {
+                        .map(|g| g.rotation.enabled)
+                        .unwrap_or(false)
+                        && state.rpc.is_active();
+                    if should_advance {
                         let _ = advance_rotation_with_state(
                             &rotation_handle,
                             &state,
@@ -925,7 +997,7 @@ mod tests {
         };
         assert_eq!(
             pick_next_rotation_preset(&presets, &empty_rotation, "vibecode", 0).as_deref(),
-            Some("gemini_vibe")
+            Some("limit_bug")
         );
 
         let singleton_rotation = RotationConfig {
@@ -938,5 +1010,49 @@ mod tests {
             pick_next_rotation_preset(&presets, &singleton_rotation, "night_lofi", 99).as_deref(),
             Some("night_lofi")
         );
+    }
+
+    #[tokio::test]
+    async fn event_driven_rotation_parks_when_disabled_and_preempts_long_sleep_on_notify() {
+        let notify = Arc::new(Notify::new());
+
+        // 1. Disabled rotation parks indefinitely on Notify without polling until notified
+        let notify_clone = Arc::clone(&notify);
+        let waiter = tokio::spawn(async move {
+            wait_rotation_tick(&notify_clone, false, true, Some(Duration::from_millis(5))).await
+        });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(!waiter.is_finished(), "disabled rotation must not wake on timer");
+        notify.notify_one();
+        let fired = waiter.await.expect("join disabled waiter");
+        assert!(!fired, "woken by notify returns false to recompute state");
+
+        // 2. Active rotation with 60-minute sleep is immediately preempted when interval changes
+        let notify_clone2 = Arc::clone(&notify);
+        let start = Instant::now();
+        let long_sleep_waiter = tokio::spawn(async move {
+            wait_rotation_tick(
+                &notify_clone2,
+                true,
+                true,
+                Some(Duration::from_secs(60 * 60)),
+            )
+            .await
+        });
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        notify.notify_one();
+        let preempted = long_sleep_waiter.await.expect("join preempted waiter");
+        assert!(!preempted);
+        assert!(start.elapsed() < Duration::from_secs(1));
+
+        // 3. Active rotation fires true once the updated short interval elapses
+        let timer_fired = wait_rotation_tick(
+            &notify,
+            true,
+            true,
+            Some(Duration::from_millis(15)),
+        )
+        .await;
+        assert!(timer_fired);
     }
 }

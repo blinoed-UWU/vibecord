@@ -7,7 +7,7 @@ import {
   ShieldCheck,
   X,
 } from "lucide-react";
-import { formatBytes } from "../constants";
+import { formatBytes, trapDialogTabKey } from "../constants";
 import type { UpdateCheckResult, UpdateProgressEvent } from "../types";
 
 interface UpdateModalProps {
@@ -38,18 +38,25 @@ export function UpdateModal({
   onRestartNow,
 }: UpdateModalProps) {
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const dialogCardRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!open) return;
+    const prevFocused = document.activeElement as HTMLElement | null;
     closeBtnRef.current?.focus();
 
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !installing) {
         onClose();
+        return;
       }
+      trapDialogTabKey(e, dialogCardRef.current);
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      prevFocused?.focus?.();
+    };
   }, [open, installing, onClose]);
 
   if (!open) return null;
@@ -78,7 +85,10 @@ export function UpdateModal({
       }}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-[2px]"
     >
-      <div className="w-full max-w-lg rounded-2xl border border-[var(--vc-border-strong)] bg-[var(--vc-panel)] p-5 shadow-2xl">
+      <div
+        ref={dialogCardRef}
+        className="w-full max-w-lg rounded-2xl border border-[var(--vc-border-strong)] bg-[var(--vc-panel)] p-5 shadow-2xl"
+      >
         <div className="mb-4 flex items-start justify-between gap-3">
           <div>
             <h2

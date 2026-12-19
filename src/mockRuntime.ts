@@ -1,4 +1,4 @@
-import { PRESET_BASE_URL } from "./constants";
+import { GITHUB_REPO_URL, PRESET_BASE_URL } from "./constants";
 import type {
   PersistedState,
   Preset,
@@ -15,6 +15,67 @@ export function isTauriRuntime(): boolean {
 
 export function createMockPresets(): Preset[] {
   return [
+    // Hero presets right at the top of browser mock fallback for instant preview
+    {
+      id: "limit_bug",
+      name: "Жук-лимитоед",
+      builtin: true,
+      category: "ai",
+      favorite: true,
+      activity: {
+        client_id: "1412019269562269769",
+        activity_type: 0,
+        status_display_type: 2,
+        details: "Молю жука-лимитоеда не съедать мои лимиты",
+        state:
+          "Осталось 3% квоты до ресета, дышу через раз и пишу промпт одним словом",
+        large_image: `${PRESET_BASE_URL}/limit_bug.png`,
+        large_text: "Квота на исходе: 3%",
+        small_image: `${PRESET_BASE_URL}/badge_quota.png`,
+        small_text: "Жук-лимитоед рядом",
+        timestamp_mode: "elapsed",
+        backdate_hours: 3,
+        countdown_minutes: 60,
+        party_size: 0,
+        party_max: 0,
+        buttons: [
+          {
+            label: "Сделано в VibeCord",
+            url: GITHUB_REPO_URL,
+          },
+        ],
+      },
+    },
+    {
+      id: "antigravity_swarm",
+      name: "Рой агентов (я в душ)",
+      builtin: true,
+      category: "ai",
+      favorite: true,
+      activity: {
+        client_id: "1412019269562269769",
+        activity_type: 0,
+        status_display_type: 2,
+        details: "Запустил /swarm и ушел в душ",
+        state:
+          "Пять нейросетей спорят об архитектуре, пока я мою голову",
+        large_image: `${PRESET_BASE_URL}/swarm_agents.png`,
+        large_text: "Swarm Mode · 5 агентов",
+        small_image: `${PRESET_BASE_URL}/badge_ai.png`,
+        small_text: "Рой в работе",
+        timestamp_mode: "elapsed",
+        backdate_hours: 1,
+        countdown_minutes: 60,
+        party_size: 5,
+        party_max: 5,
+        buttons: [
+          {
+            label: "Сделано в VibeCord",
+            url: GITHUB_REPO_URL,
+          },
+        ],
+      },
+    },
     {
       id: "vibecode",
       name: "Вайбкожу (ChatGPT)",
@@ -40,7 +101,7 @@ export function createMockPresets(): Preset[] {
         buttons: [
           {
             label: "Сделано в VibeCord",
-            url: "https://github.com/blinoed-UWU/vibecord",
+            url: GITHUB_REPO_URL,
           },
         ],
       },
@@ -70,7 +131,7 @@ export function createMockPresets(): Preset[] {
         buttons: [
           {
             label: "Сделано в VibeCord",
-            url: "https://github.com/blinoed-UWU/vibecord",
+            url: GITHUB_REPO_URL,
           },
         ],
       },
@@ -100,9 +161,34 @@ export function createMockPresets(): Preset[] {
         buttons: [
           {
             label: "Сделано в VibeCord",
-            url: "https://github.com/blinoed-UWU/vibecord",
+            url: GITHUB_REPO_URL,
           },
         ],
+      },
+    },
+    {
+      id: "token_millionaire",
+      name: "Сжигаю токены",
+      builtin: true,
+      category: "ai",
+      favorite: false,
+      activity: {
+        client_id: "1326893434073776181",
+        activity_type: 0,
+        status_display_type: 2,
+        details: "Контекст 2M токенов — полет дорогой",
+        state:
+          "Скинул нейросети один лог ошибки размером с «Войну и мир»",
+        large_image: `${PRESET_BASE_URL}/tokens_burn.png`,
+        large_text: "2M контекста в огне",
+        small_image: `${PRESET_BASE_URL}/badge_fire.png`,
+        small_text: "Токены горят",
+        timestamp_mode: "elapsed",
+        backdate_hours: 2,
+        countdown_minutes: 60,
+        party_size: 0,
+        party_max: 0,
+        buttons: [],
       },
     },
     {
@@ -174,6 +260,81 @@ export function createMockPresets(): Preset[] {
         timestamp_mode: "elapsed",
         backdate_hours: 1,
         countdown_minutes: 15,
+        party_size: 0,
+        party_max: 0,
+        buttons: [],
+      },
+    },
+    {
+      id: "prod_works_dont_touch",
+      name: "Работает — не трогай",
+      builtin: true,
+      category: "dev",
+      favorite: false,
+      activity: {
+        client_id: "383226320970055681",
+        activity_type: 0,
+        status_display_type: 2,
+        details: "Код держится на костыле 2019 года",
+        state:
+          "Удалил один комментарий — упала авторизация, вернул обратно",
+        large_image: `${PRESET_BASE_URL}/duct_tape.png`,
+        large_text: "Костыль 2019 · Не дышать",
+        small_image: `${PRESET_BASE_URL}/badge_skull.png`,
+        small_text: "Работает и ладно",
+        timestamp_mode: "elapsed",
+        backdate_hours: 3,
+        countdown_minutes: 60,
+        party_size: 0,
+        party_max: 0,
+        buttons: [],
+      },
+    },
+    {
+      id: "git_blame_me",
+      name: "Сделал git blame — это я",
+      builtin: true,
+      category: "dev",
+      favorite: false,
+      activity: {
+        client_id: "607587875122446359",
+        activity_type: 0,
+        status_display_type: 2,
+        details: "Ищу кто написал этот ужасный код",
+        state:
+          "Открыл git blame, увидел свой ник месяц назад и молча закрыл IDE",
+        large_image: `${PRESET_BASE_URL}/git_blame.png`,
+        large_text: "Author: You",
+        small_image: `${PRESET_BASE_URL}/badge_skull.png`,
+        small_text: "git blame",
+        timestamp_mode: "elapsed",
+        backdate_hours: 1,
+        countdown_minutes: 60,
+        party_size: 0,
+        party_max: 0,
+        buttons: [],
+      },
+    },
+    {
+      id: "stackoverflow_copy",
+      name: "Сеньор Копипастер",
+      builtin: true,
+      category: "dev",
+      favorite: false,
+      activity: {
+        client_id: "610123745033584651",
+        activity_type: 0,
+        status_display_type: 2,
+        details: "Интегрирую ответы со Stack Overflow",
+        state:
+          "Не понимаю почему это работает, но тесты зеленые — пушу в прод",
+        large_image: `${PRESET_BASE_URL}/copypaste.png`,
+        large_text: "Ctrl+C · Ctrl+V",
+        small_image: `${PRESET_BASE_URL}/badge_fire.png`,
+        small_text: "Stack Overflow",
+        timestamp_mode: "elapsed",
+        backdate_hours: 2,
+        countdown_minutes: 60,
         party_size: 0,
         party_max: 0,
         buttons: [],
@@ -271,6 +432,55 @@ export function createMockPresets(): Preset[] {
         small_text: "Vim trap",
         timestamp_mode: "custom_backdate",
         backdate_hours: 12,
+        countdown_minutes: 60,
+        party_size: 0,
+        party_max: 0,
+        buttons: [],
+      },
+    },
+    {
+      id: "shower_debugger",
+      name: "Дебажу в душе",
+      builtin: true,
+      category: "vibe",
+      favorite: false,
+      activity: {
+        client_id: "792735245488488458",
+        activity_type: 3,
+        status_display_type: 2,
+        details: "Генерирую архитектуру в душе",
+        state:
+          "За 5 минут под водой нашел баг, который искал весь день за монитором",
+        large_image: `${PRESET_BASE_URL}/shower_debug.png`,
+        large_text: "Эврика под водой",
+        small_image: `${PRESET_BASE_URL}/badge_moon.png`,
+        small_text: "Инсайт",
+        timestamp_mode: "elapsed",
+        backdate_hours: 1,
+        countdown_minutes: 60,
+        party_size: 0,
+        party_max: 0,
+        buttons: [],
+      },
+    },
+    {
+      id: "afk_tea_ceremony",
+      name: "Ушел заваривать чай",
+      builtin: true,
+      category: "vibe",
+      favorite: false,
+      activity: {
+        client_id: "792735245488488458",
+        activity_type: 3,
+        status_display_type: 2,
+        details: "Стратегический перерыв на чай",
+        state: "Вернусь через 5 минут (на самом деле через два часа)",
+        large_image: `${PRESET_BASE_URL}/tea_afk.png`,
+        large_text: "5 мин -> 2 часа",
+        small_image: `${PRESET_BASE_URL}/badge_coffee.png`,
+        small_text: "Чайная пауза",
+        timestamp_mode: "elapsed",
+        backdate_hours: 2,
         countdown_minutes: 60,
         party_size: 0,
         party_max: 0,
@@ -402,7 +612,13 @@ export function createMockInitialData(): {
       enabled: false,
       interval_minutes: 15,
       shuffle: false,
-      preset_ids: ["vibecode", "gemini_vibe", "claude_vibe"],
+      preset_ids: [
+        "limit_bug",
+        "antigravity_swarm",
+        "vibecode",
+        "gemini_vibe",
+        "claude_vibe",
+      ],
     },
   };
 
@@ -434,14 +650,15 @@ export function createMockInitialData(): {
     {
       timestamp_unix: now - 1842,
       level: "ok",
-      message: "Статус «Вайбкожу» принят клиентом Discord",
+      message:
+        "Статус «Молю жука-лимитоеда не съедать мои лимиты» принят клиентом Discord",
     },
   ];
 
   return {
     persisted,
     rpcStatus,
-    version: "2.0.0",
+    version: "2.1.0",
     logs,
   };
 }

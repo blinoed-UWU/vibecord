@@ -1,3 +1,4 @@
+import { memo, useMemo } from "react";
 import {
   Check,
   Clock,
@@ -23,9 +24,15 @@ interface RotationPanelProps {
   onTriggerNext: () => void;
 }
 
-const AI_TRIO_IDS = ["vibecode", "gemini_vibe", "claude_vibe"] as const;
+const AI_PACK_IDS = [
+  "limit_bug",
+  "antigravity_swarm",
+  "vibecode",
+  "gemini_vibe",
+  "claude_vibe",
+] as const;
 
-export function RotationPanel({
+export const RotationPanel = memo(function RotationPanel({
   presets,
   activePresetId,
   rotation,
@@ -33,8 +40,14 @@ export function RotationPanel({
   onUpdateRotation,
   onTriggerNext,
 }: RotationPanelProps) {
-  const selectedSet = new Set(rotation.preset_ids);
-  const selectedCount = presets.filter((p) => selectedSet.has(p.id)).length;
+  const selectedSet = useMemo(
+    () => new Set(rotation.preset_ids),
+    [rotation.preset_ids],
+  );
+  const selectedCount = useMemo(
+    () => presets.filter((p) => selectedSet.has(p.id)).length,
+    [presets, selectedSet],
+  );
 
   const update = (patch: Partial<RotationConfig>) => {
     onUpdateRotation({ ...rotation, ...patch });
@@ -52,10 +65,9 @@ export function RotationPanel({
     update({ preset_ids: favIds });
   };
 
-  const selectAiTrio = () => {
-    const existing = AI_TRIO_IDS.filter((id) =>
-      presets.some((p) => p.id === id),
-    );
+  const selectAiPack = () => {
+    const presetIdsSet = new Set(presets.map((p) => p.id));
+    const existing = AI_PACK_IDS.filter((id) => presetIdsSet.has(id));
     update({ preset_ids: existing });
   };
 
@@ -63,7 +75,10 @@ export function RotationPanel({
     update({ preset_ids: presets.map((p) => p.id) });
   };
 
-  const favoriteCount = presets.filter((p) => p.favorite).length;
+  const favoriteCount = useMemo(
+    () => presets.filter((p) => p.favorite).length,
+    [presets],
+  );
 
   return (
     <section
@@ -237,11 +252,11 @@ export function RotationPanel({
             <h3 className="text-xs font-semibold text-[var(--vc-text)]">
               Пресеты в ротации ({selectedCount} из {presets.length})
             </h3>
-            {!isConnected && rotation.enabled && (
+            {!isConnected && rotation.enabled ? (
               <p className="text-[11px] text-[#FDE09B]">
                 Автосмена начнет тикать, как только вы включите статус в Discord.
               </p>
-            )}
+            ) : null}
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
@@ -252,19 +267,19 @@ export function RotationPanel({
               className="inline-flex min-h-[28px] items-center gap-1 rounded-md border border-[var(--vc-border)] bg-[var(--vc-input)] px-2.5 py-1 text-xs font-medium text-[#CFD6E4] transition-colors hover:border-[var(--vc-border-strong)] hover:text-white cursor-pointer disabled:opacity-45"
             >
               <Star className="h-3 w-3 text-[#F0B232]" aria-hidden="true" />
-              <span>Выбрать все избранные</span>
+              <span>Избранные</span>
             </button>
 
             <button
               type="button"
-              onClick={selectAiTrio}
+              onClick={selectAiPack}
               className="inline-flex min-h-[28px] items-center gap-1 rounded-md border border-[var(--vc-border)] bg-[var(--vc-input)] px-2.5 py-1 text-xs font-medium text-[#CFD6E4] transition-colors hover:border-[var(--vc-border-strong)] hover:text-white cursor-pointer"
             >
               <Sparkles
                 className="h-3 w-3 text-[var(--vc-accent-text)]"
                 aria-hidden="true"
               />
-              <span>Выбрать ИИ-трио</span>
+              <span>ИИ-набор</span>
             </button>
 
             <button
@@ -277,14 +292,14 @@ export function RotationPanel({
           </div>
         </div>
 
-        {rotation.enabled && selectedCount < 2 && (
+        {rotation.enabled && selectedCount < 2 ? (
           <div
             role="status"
             className="rounded-lg border border-[#F0B232]/35 bg-[#F0B232]/10 px-3 py-2 text-xs text-[#FDE09B]"
           >
             Отметьте хотя бы 2 пресета — если список пуст или в нем 1 элемент, ротация будет использовать все доступные пресеты.
           </div>
-        )}
+        ) : null}
 
         <div
           role="group"
@@ -317,7 +332,7 @@ export function RotationPanel({
                       : "border-[var(--vc-border-strong)] bg-[var(--vc-panel)]"
                   }`}
                 >
-                  {checked && <Check className="h-3 w-3 stroke-[2.5]" />}
+                  {checked ? <Check className="h-3 w-3 stroke-[2.5]" /> : null}
                 </span>
 
                 <div className="h-8 w-8 shrink-0 overflow-hidden rounded-md border border-[var(--vc-border)] bg-[var(--vc-card-ink)]">
@@ -326,6 +341,8 @@ export function RotationPanel({
                       src={thumb}
                       alt=""
                       aria-hidden="true"
+                      decoding="async"
+                      loading="lazy"
                       className="h-full w-full object-cover"
                     />
                   ) : (
@@ -340,20 +357,20 @@ export function RotationPanel({
                     <span className="truncate text-xs font-semibold text-[var(--vc-text)]">
                       {preset.name}
                     </span>
-                    {preset.favorite && (
+                    {preset.favorite ? (
                       <Star
                         className="h-3 w-3 shrink-0 fill-[#F0B232] text-[#F0B232]"
                         aria-hidden="true"
                       />
-                    )}
+                    ) : null}
                   </div>
                   <div className="flex items-center gap-1.5 text-[11px] text-[var(--vc-text-muted)]">
                     <span>{formatCategoryLabel(preset.category)}</span>
-                    {isCurrent && (
+                    {isCurrent ? (
                       <span className="rounded bg-[#23A55A]/20 px-1.5 py-0.2 text-[10px] font-medium text-[#9DF0BE]">
                         Сейчас активен
                       </span>
-                    )}
+                    ) : null}
                   </div>
                 </div>
               </button>
@@ -363,4 +380,4 @@ export function RotationPanel({
       </div>
     </section>
   );
-}
+});

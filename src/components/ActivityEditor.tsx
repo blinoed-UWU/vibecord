@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { memo, useDeferredValue, useEffect, useMemo, useState } from "react";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import { invoke } from "@tauri-apps/api/core";
 import {
   AlertTriangle,
+  BookOpen,
   Check,
   Clock,
   Image as ImageIcon,
@@ -25,6 +26,13 @@ import {
   getImageUrlWarning,
 } from "../constants";
 import { isTauriRuntime } from "../mockRuntime";
+import {
+  PHRASE_CATEGORY_FILTERS,
+  type PhraseFilterId,
+  STATUS_PHRASES,
+  formatPhraseCategoryLabel,
+  pickRandomPhrase,
+} from "../phrases";
 import type {
   ActivityButton,
   ActivityConfig,
@@ -42,7 +50,10 @@ interface ActivityEditorProps {
 type ExtraTab = "behavior" | "buttons" | "app";
 type GalleryFilter = "large" | "badge";
 
-export function ActivityEditor({
+const LARGE_GALLERY_ITEMS = BUILTIN_GALLERY.filter((i) => i.kind === "large");
+const BADGE_GALLERY_ITEMS = BUILTIN_GALLERY.filter((i) => i.kind === "badge");
+
+export const ActivityEditor = memo(function ActivityEditor({
   activity,
   onChange,
   onAppNameResolved,
@@ -59,9 +70,53 @@ export function ActivityEditor({
   const [lookingUpApp, setLookingUpApp] = useState(false);
   const [lookedUpApp, setLookedUpApp] = useState<DiscordAppLookup | null>(null);
 
+  // Phrase Bank drawer state
+  const [phraseBankOpen, setPhraseBankOpen] = useState(false);
+  const [phraseCategory, setPhraseCategory] = useState<PhraseFilterId>("all");
+  const [phraseQuery, setPhraseQuery] = useState("");
+  const deferredPhraseQuery = useDeferredValue(phraseQuery);
+
+  // Close inline drawers on Escape (WCAG 2.2 SC 2.1.2)
+  useEffect(() => {
+    if (!phraseBankOpen && galleryTarget === null) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        if (phraseBankOpen) {
+          setPhraseBankOpen(false);
+        } else if (galleryTarget !== null) {
+          setGalleryTarget(null);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [phraseBankOpen, galleryTarget]);
+
   const update = (patch: Partial<ActivityConfig>) => {
     onChange({ ...activity, ...patch });
   };
+
+  const handleRollRandomPhrase = () => {
+    const picked = pickRandomPhrase(activity.details, activity.state);
+    update({
+      details: picked.details,
+      state: picked.state,
+    });
+  };
+
+  const filteredPhrases = useMemo(() => {
+    const q = deferredPhraseQuery.trim().toLowerCase();
+    return STATUS_PHRASES.filter((item) => {
+      if (phraseCategory !== "all" && item.category !== phraseCategory) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        item.details.toLowerCase().includes(q) ||
+        item.state.toLowerCase().includes(q)
+      );
+    });
+  }, [phraseCategory, deferredPhraseQuery]);
 
   const openGalleryFor = (slot: "large" | "small") => {
     if (galleryTarget === slot) {
@@ -204,19 +259,193 @@ export function ActivityEditor({
   const partyInvalid =
     activity.party_size > 0 && activity.party_max < activity.party_size;
 
-  const galleryItems = BUILTIN_GALLERY.filter(
-    (item) => item.kind === galleryFilter,
-  );
-  const largeCount = BUILTIN_GALLERY.filter((i) => i.kind === "large").length;
-  const badgeCount = BUILTIN_GALLERY.filter((i) => i.kind === "badge").length;
+  const galleryItems =
+    galleryFilter === "large" ? LARGE_GALLERY_ITEMS : BADGE_GALLERY_ITEMS;
 
   return (
     <section
       aria-label="Редактор статуса Discord"
       className="space-y-4 rounded-xl border border-[var(--vc-border)] bg-[var(--vc-panel)] p-4"
     >
-      {/* Text fields */}
+      {/* Header of Details/State card with 1-Click Randomizer & Phrase Bank */}
       <div className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-xs font-semibold text-[var(--vc-text)]">
+              Текст статуса
+            </h3>
+            <p className="text-[11px] text-[var(--vc-text-muted)]">
+              Напишите свой вариант или подставьте готовую фразу в один клик
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={handleRollRandomPhrase}
+              title="Подставить случайную не повторяющуюся пару Заголовок + Описание"
+              className="inline-flex min-h-[30px] items-center gap-1.5 rounded-lg border border-[var(--vc-border-strong)] bg-[var(--vc-panel-elevated)] px-2.5 py-1 text-xs font-medium text-[#E4E8F2] transition-colors hover:border-[var(--vc-accent-border)] hover:text-white cursor-pointer"
+            >
+              <span aria-hidden="true">🎲</span>
+              <span>Случайная фраза</span>
+            </button>
+
+            <button
+              type="button"
+              aria-expanded={phraseBankOpen}
+              aria-controls="phrase-bank-drawer"
+              onClick={() => setPhraseBankOpen((prev) => !prev)}
+              className={`inline-flex min-h-[30px] items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
+                phraseBankOpen
+                  ? "vc-pill-active font-semibold"
+                  : "border-[var(--vc-border-strong)] bg-[var(--vc-panel-elevated)] text-[#E4E8F2] hover:border-[var(--vc-accent-border)] hover:text-white"
+              }`}
+            >
+              <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Копилка фраз ({STATUS_PHRASES.length})</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Inline Searchable & Categorized Phrase Bank Drawer */}
+        {phraseBankOpen && (
+          <div
+            id="phrase-bank-drawer"
+            role="region"
+            aria-label="Копилка готовых фраз для статуса"
+            className="space-y-2.5 rounded-xl border border-[var(--vc-border-strong)] bg-[var(--vc-input)] p-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div
+                role="group"
+                aria-label="Категории фраз"
+                className="flex flex-wrap items-center gap-1"
+              >
+                {PHRASE_CATEGORY_FILTERS.map((cat) => {
+                  const active = phraseCategory === cat.id;
+                  return (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => setPhraseCategory(cat.id)}
+                      className={`min-h-[26px] rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                        active
+                          ? "vc-pill-active"
+                          : "border-transparent bg-[var(--vc-panel)] text-[var(--vc-text-muted)] hover:border-[var(--vc-border)] hover:text-white"
+                      }`}
+                    >
+                      {cat.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setPhraseBankOpen(false)}
+                aria-label="Закрыть копилку фраз"
+                className="inline-flex min-h-[26px] items-center gap-1 rounded-md px-2 text-xs text-[var(--vc-text-muted)] hover:bg-[var(--vc-panel-elevated)] hover:text-white cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Закрыть</span>
+              </button>
+            </div>
+
+            <div className="relative">
+              <label htmlFor="phrase-bank-search" className="sr-only">
+                Поиск по копилке фраз
+              </label>
+              <Search
+                className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--vc-text-dim)]"
+                aria-hidden="true"
+              />
+              <input
+                id="phrase-bank-search"
+                type="search"
+                value={phraseQuery}
+                onChange={(e) => setPhraseQuery(e.target.value)}
+                placeholder="Найти фразу про лимиты, жука, прод или чай..."
+                className="vc-input w-full rounded-lg border-[var(--vc-border)] bg-[var(--vc-panel)] py-1.5 pr-8 pl-8 text-xs"
+              />
+              {phraseQuery && (
+                <button
+                  type="button"
+                  onClick={() => setPhraseQuery("")}
+                  aria-label="Очистить поиск по фразам"
+                  className="absolute top-1/2 right-1.5 inline-flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md text-[var(--vc-text-muted)] hover:text-white cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+
+            {filteredPhrases.length === 0 ? (
+              <div className="flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-[var(--vc-border)] bg-[var(--vc-panel)] px-3 py-5 text-center">
+                <p className="text-xs text-[var(--vc-text-muted)]">
+                  По этому запросу фраз не нашлось
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPhraseCategory("all");
+                    setPhraseQuery("");
+                  }}
+                  className="min-h-[28px] rounded-md border border-[var(--vc-border-strong)] bg-[var(--vc-panel-elevated)] px-2.5 py-1 text-xs font-medium text-[var(--vc-text)] hover:border-[var(--vc-accent-border)] cursor-pointer"
+                >
+                  Показать все фразы
+                </button>
+              </div>
+            ) : (
+              <div className="grid max-h-[228px] grid-cols-1 gap-1.5 overflow-y-auto pr-1">
+                {filteredPhrases.map((phrase) => {
+                  const isSelected =
+                    activity.details.trim() === phrase.details &&
+                    activity.state.trim() === phrase.state;
+                  return (
+                    <button
+                      key={phrase.id}
+                      type="button"
+                      aria-pressed={isSelected}
+                      onClick={() =>
+                        update({
+                          details: phrase.details,
+                          state: phrase.state,
+                        })
+                      }
+                      className={`flex items-start justify-between gap-2.5 rounded-lg border px-3 py-2 text-left transition-colors cursor-pointer ${
+                        isSelected
+                          ? "border-[var(--vc-accent)] bg-[var(--vc-accent-soft)]"
+                          : "border-[var(--vc-border)] bg-[var(--vc-panel)] hover:border-[var(--vc-border-strong)] hover:bg-[#191D27]"
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-xs font-semibold text-[var(--vc-text)]">
+                            {phrase.details}
+                          </span>
+                          <span className="rounded border border-[var(--vc-border)] bg-[var(--vc-input)] px-1.5 py-0.2 text-[10px] text-[var(--vc-text-muted)]">
+                            {formatPhraseCategoryLabel(phrase.category)}
+                          </span>
+                        </div>
+                        <div className="text-[11px] leading-snug text-[#B9C2D2]">
+                          {phrase.state}
+                        </div>
+                      </div>
+                      {isSelected && (
+                        <Check
+                          className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--vc-accent-text)]"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
         <div>
           <div className="mb-1 flex items-center justify-between">
             <label
@@ -235,7 +464,7 @@ export function ActivityEditor({
             maxLength={128}
             value={activity.details}
             onChange={(e) => update({ details: e.target.value })}
-            placeholder="Например: Вайбкожу"
+            placeholder="Например: Молю жука-лимитоеда не съедать мои лимиты"
             className="vc-input w-full rounded-lg px-3 py-2 text-sm"
           />
         </div>
@@ -258,7 +487,7 @@ export function ActivityEditor({
             maxLength={128}
             value={activity.state}
             onChange={(e) => update({ state: e.target.value })}
-            placeholder='Например: Занимаюсь максимально тяжелой деятельностью по написанию "сделай красиво" в чат гпт'
+            placeholder="Например: Осталось 3% квоты до ресета, дышу через раз и пишу промпт одним словом"
             className="vc-input w-full resize-none rounded-lg px-3 py-2 text-sm"
           />
         </div>
@@ -335,7 +564,7 @@ export function ActivityEditor({
               }`}
             >
               <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Галерея</span>
+              <span>Галерея ({LARGE_GALLERY_ITEMS.length})</span>
             </button>
           </div>
 
@@ -416,7 +645,7 @@ export function ActivityEditor({
                   : "border-[var(--vc-border-strong)] bg-[var(--vc-panel-elevated)] text-[#E4E8F2] hover:border-[var(--vc-accent-border)]"
               }`}
             >
-              <span>Значки</span>
+              <span>Значки ({BADGE_GALLERY_ITEMS.length})</span>
             </button>
           </div>
 
@@ -433,7 +662,7 @@ export function ActivityEditor({
             </div>
           )}
 
-          {activity.small_image.trim() && (
+          {activity.small_image.trim() ? (
             <input
               type="text"
               maxLength={128}
@@ -443,12 +672,16 @@ export function ActivityEditor({
               placeholder="Подпись при наведении на мини-значок"
               className="vc-input w-full rounded-lg px-3 py-1.5 text-xs"
             />
-          )}
+          ) : null}
         </div>
 
         {/* Inline Visual Gallery Picker with Обложки / Значки filter tabs */}
         {galleryTarget && (
-          <div className="rounded-xl border border-[var(--vc-border-strong)] bg-[var(--vc-input)] p-3">
+          <div
+            role="region"
+            aria-label="Галерея встроенных обложек и значков"
+            className="rounded-xl border border-[var(--vc-border-strong)] bg-[var(--vc-input)] p-3"
+          >
             <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <span className="text-xs font-semibold text-[var(--vc-text)]">
@@ -472,7 +705,7 @@ export function ActivityEditor({
                         : "border border-transparent text-[var(--vc-text-muted)] hover:text-white"
                     }`}
                   >
-                    Обложки ({largeCount})
+                    Обложки ({LARGE_GALLERY_ITEMS.length})
                   </button>
                   <button
                     type="button"
@@ -485,7 +718,7 @@ export function ActivityEditor({
                         : "border border-transparent text-[var(--vc-text-muted)] hover:text-white"
                     }`}
                   >
-                    Значки ({badgeCount})
+                    Значки ({BADGE_GALLERY_ITEMS.length})
                   </button>
                 </div>
               </div>
@@ -530,6 +763,8 @@ export function ActivityEditor({
                     <img
                       src={item.localPreview}
                       alt={item.title}
+                      decoding="async"
+                      loading="lazy"
                       className={`h-12 w-12 object-cover ${
                         item.kind === "badge" ? "rounded-full" : "rounded-lg"
                       }`}
@@ -588,7 +823,6 @@ export function ActivityEditor({
         {/* Tab 1: Segmented Activity Type, Display Mode, Timer & Party Size */}
         {activeTab === "behavior" && (
           <div className="space-y-3.5">
-            {/* Segmented Pill Selector for Activity Type */}
             <div>
               <span
                 id="activity-type-label"
@@ -807,11 +1041,11 @@ export function ActivityEditor({
                   role="alert"
                   className="mt-2 text-[11px] text-[#FDE09B]"
                 >
-                  Максимум участников должен быть не меньше текущего числа — иначе Discord скроет счетчик.
+                  Максимум участников автоматически подстроится под текущее число при отправке в Discord.
                 </p>
               ) : (
                 <p className="mt-1.5 text-[11px] text-[var(--vc-text-muted)]">
-                  Оставьте 0, чтобы скрыть счетчик. Например: 1 из 5 отобразится рядом с описанием в карточке Discord.
+                  Оставьте 0, чтобы скрыть счетчик. Например: 5 из 5 отобразится рядом с описанием в карточке Discord.
                 </p>
               )}
             </div>
@@ -979,4 +1213,4 @@ export function ActivityEditor({
       </div>
     </section>
   );
-}
+});

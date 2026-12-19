@@ -1,4 +1,10 @@
-import { type RefObject, useMemo, useState } from "react";
+import {
+  type RefObject,
+  memo,
+  useDeferredValue,
+  useMemo,
+  useState,
+} from "react";
 import {
   Copy,
   Download,
@@ -36,7 +42,7 @@ interface PresetStripProps {
   onResetBuiltin: () => void;
 }
 
-export function PresetStrip({
+export const PresetStrip = memo(function PresetStrip({
   presets,
   activePresetId,
   hasUnsavedChanges,
@@ -54,6 +60,7 @@ export function PresetStrip({
 }: PresetStripProps) {
   const [filter, setFilter] = useState<PresetFilterId>("all");
   const [query, setQuery] = useState("");
+  const deferredQuery = useDeferredValue(query);
 
   const activePreset = useMemo(
     () => presets.find((p) => p.id === activePresetId) ?? null,
@@ -61,7 +68,7 @@ export function PresetStrip({
   );
 
   const filteredPresets = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = deferredQuery.trim().toLowerCase();
     return presets.filter((preset) => {
       if (filter === "favorites" && !preset.favorite) return false;
       if (filter === "custom" && preset.builtin && preset.category !== "custom") {
@@ -83,7 +90,7 @@ export function PresetStrip({
         preset.activity.state.toLowerCase().includes(q)
       );
     });
-  }, [presets, filter, query]);
+  }, [presets, filter, deferredQuery]);
 
   const favoriteCount = useMemo(
     () => presets.filter((p) => p.favorite).length,
@@ -159,22 +166,20 @@ export function PresetStrip({
                     : "border-transparent bg-[var(--vc-input)] text-[var(--vc-text-muted)] hover:border-[var(--vc-border)] hover:text-[var(--vc-text)]"
                 }`}
               >
-                {cat.id === "favorites" && (
+                {cat.id === "favorites" ? (
                   <Star
                     className={`h-3 w-3 ${
-                      active
-                        ? "fill-current"
-                        : "text-[#F0B232]"
+                      active ? "fill-current" : "text-[#F0B232]"
                     }`}
                     aria-hidden="true"
                   />
-                )}
+                ) : null}
                 <span>{cat.label}</span>
-                {cat.id === "favorites" && favoriteCount > 0 && (
+                {cat.id === "favorites" && favoriteCount > 0 ? (
                   <span className="font-mono-num text-[10px] opacity-85">
                     {favoriteCount}
                   </span>
-                )}
+                ) : null}
               </button>
             );
           })}
@@ -197,7 +202,7 @@ export function PresetStrip({
             placeholder="Поиск (Ctrl+K)"
             className="vc-input w-full rounded-lg py-1.5 pr-7 pl-8 text-xs"
           />
-          {query && (
+          {query ? (
             <button
               type="button"
               onClick={() => setQuery("")}
@@ -206,7 +211,7 @@ export function PresetStrip({
             >
               <X className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
-          )}
+          ) : null}
         </div>
       </div>
 
@@ -258,6 +263,8 @@ export function PresetStrip({
                         src={thumb}
                         alt=""
                         aria-hidden="true"
+                        decoding="async"
+                        loading="lazy"
                         className="h-full w-full object-cover"
                       />
                     ) : (
@@ -379,4 +386,4 @@ export function PresetStrip({
       </div>
     </section>
   );
-}
+});

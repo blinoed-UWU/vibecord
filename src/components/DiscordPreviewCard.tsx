@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   Play,
@@ -13,7 +13,11 @@ import {
   resolvePreviewImageSrc,
 } from "../constants";
 import { isTauriRuntime } from "../mockRuntime";
-import type { ActivityConfig, RpcConnectionStatus } from "../types";
+import type {
+  ActivityConfig,
+  RpcConnectionStatus,
+  TimestampMode,
+} from "../types";
 
 interface DiscordPreviewCardProps {
   activity: ActivityConfig;
@@ -39,7 +43,88 @@ function formatDuration(totalSeconds: number): string {
   return `${mm}:${ss}`;
 }
 
-export function DiscordPreviewCard({
+interface LiveTimerBadgeProps {
+  timestampMode: TimestampMode;
+  backdateHours: number;
+  countdownMinutes: number;
+  sinceUnix: number | null;
+  isConnected: boolean;
+  onResetTimer: () => void;
+}
+
+/**
+ * Tiny isolated 1Hz clock component so the 1-second timer tick ONLY updates
+ * the monospace timer leaf text and NEVER re-renders images, avatar, or cards.
+ */
+const LiveTimerBadge = memo(function LiveTimerBadge({
+  timestampMode,
+  backdateHours,
+  countdownMinutes,
+  sinceUnix,
+  isConnected,
+  onResetTimer,
+}: LiveTimerBadgeProps) {
+  const previewStartRef = useRef<number>(Math.floor(Date.now() / 1000));
+  const [nowSec, setNowSec] = useState<number>(() =>
+    Math.floor(Date.now() / 1000),
+  );
+
+  useEffect(() => {
+    if (timestampMode === "none") return;
+    setNowSec(Math.floor(Date.now() / 1000));
+    const id = window.setInterval(() => {
+      setNowSec(Math.floor(Date.now() / 1000));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [timestampMode]);
+
+  if (timestampMode === "none") {
+    return null;
+  }
+
+  const sessionStart = sinceUnix ?? previewStartRef.current;
+
+  let timerText: string;
+  switch (timestampMode) {
+    case "elapsed":
+      timerText = `${formatDuration(nowSec - sessionStart)} прошло`;
+      break;
+    case "custom_backdate": {
+      const elapsed =
+        Math.max(1, backdateHours) * 3600 +
+        Math.max(0, nowSec - sessionStart);
+      timerText = `${formatDuration(elapsed)} прошло`;
+      break;
+    }
+    case "countdown": {
+      const end = sessionStart + Math.max(1, countdownMinutes) * 60;
+      const left = Math.max(0, end - nowSec);
+      timerText = `Осталось ${formatDuration(left)}`;
+      break;
+    }
+  }
+
+  return (
+    <div className="flex items-center gap-1.5 pt-1">
+      <div className="font-mono-num text-[11px] font-medium text-[#3BD27A]">
+        {timerText}
+      </div>
+      {isConnected ? (
+        <button
+          type="button"
+          onClick={onResetTimer}
+          aria-label="Сбросить таймер активности"
+          title="Сбросить таймер активности"
+          className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-transparent text-[var(--vc-text-muted)] transition-colors hover:border-[var(--vc-border-strong)] hover:bg-[var(--vc-panel-elevated)] hover:text-white cursor-pointer"
+        >
+          <RotateCcw className="h-3 w-3" aria-hidden="true" />
+        </button>
+      ) : null}
+    </div>
+  );
+});
+
+export const DiscordPreviewCard = memo(function DiscordPreviewCard({
   activity,
   rpcStatus,
   customAppName,
@@ -49,16 +134,8 @@ export function DiscordPreviewCard({
   onResetTimer,
   onStop,
 }: DiscordPreviewCardProps) {
-  const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
   const [largeImgBroken, setLargeImgBroken] = useState(false);
   const [smallImgBroken, setSmallImgBroken] = useState(false);
-
-  useEffect(() => {
-    const id = window.setInterval(() => {
-      setNowSec(Math.floor(Date.now() / 1000));
-    }, 1000);
-    return () => window.clearInterval(id);
-  }, []);
 
   useEffect(() => {
     setLargeImgBroken(false);
@@ -68,14 +145,14 @@ export function DiscordPreviewCard({
     setSmallImgBroken(false);
   }, [activity.small_image]);
 
+  const isConnected = rpcStatus.kind === "connected";
   const isActive =
-    rpcStatus.kind === "connected" ||
+    isConnected ||
     rpcStatus.kind === "connecting" ||
     rpcStatus.kind === "reconnecting";
 
-  const connectedUser = rpcStatus.kind === "connected" ? rpcStatus.user : null;
-  const sessionStart =
-    rpcStatus.kind === "connected" ? rpcStatus.since_unix : nowSec;
+  const connectedUser = isConnected ? rpcStatus.user : null;
+  const sinceUnix = isConnected ? rpcStatus.since_unix : null;
 
   const activityMeta =
     ACTIVITY_TYPES.find((t) => t.value === activity.activity_type) ??
@@ -92,32 +169,13 @@ export function DiscordPreviewCard({
     return `${activityMeta.prefix} ${appName}`;
   })();
 
-  const hasValidParty =
-    activity.party_size > 0 && activity.party_max >= activity.party_size;
-  const partyText = hasValidParty
-    ? `(${activity.party_size} из ${activity.party_max})`
+  const hasParty = activity.party_size > 0 && activity.party_max > 0;
+  const effectivePartyMax = hasParty
+    ? Math.max(activity.party_max, activity.party_size)
+    : 0;
+  const partyText = hasParty
+    ? `(${activity.party_size} из ${effectivePartyMax})`
     : null;
-
-  const timerText = (() => {
-    switch (activity.timestamp_mode) {
-      case "elapsed":
-        return `${formatDuration(nowSec - sessionStart)} прошло`;
-      case "custom_backdate": {
-        const elapsed =
-          Math.max(1, activity.backdate_hours) * 3600 +
-          Math.max(0, nowSec - sessionStart);
-        return `${formatDuration(elapsed)} прошло`;
-      }
-      case "countdown": {
-        const end = sessionStart + Math.max(1, activity.countdown_minutes) * 60;
-        const left = Math.max(0, end - nowSec);
-        return `Осталось ${formatDuration(left)}`;
-      }
-      case "none":
-      default:
-        return null;
-    }
-  })();
 
   const largePreviewSrc = resolvePreviewImageSrc(activity.large_image);
   const smallPreviewSrc = resolvePreviewImageSrc(activity.small_image);
@@ -162,7 +220,7 @@ export function DiscordPreviewCard({
             </span>
             <span
               className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium ${
-                rpcStatus.kind === "connected"
+                isConnected
                   ? "border-[#23A55A]/45 bg-[#0B1710]/80 text-[#9DF0BE]"
                   : "border-white/15 bg-black/45 text-[#CBD3E3]"
               }`}
@@ -170,14 +228,10 @@ export function DiscordPreviewCard({
               <span
                 aria-hidden="true"
                 className={`h-1.5 w-1.5 rounded-full ${
-                  rpcStatus.kind === "connected"
-                    ? "bg-[#23A55A]"
-                    : "bg-[#8A94A8]"
+                  isConnected ? "bg-[#23A55A]" : "bg-[#8A94A8]"
                 }`}
               />
-              <span>
-                {rpcStatus.kind === "connected" ? "В эфире" : "Предпросмотр"}
-              </span>
+              <span>{isConnected ? "В эфире" : "Предпросмотр"}</span>
             </span>
           </div>
         </div>
@@ -191,6 +245,7 @@ export function DiscordPreviewCard({
                   <img
                     src={connectedUser.avatar_url}
                     alt={displayName}
+                    decoding="async"
                     className="h-full w-full rounded-full object-cover"
                   />
                 ) : (
@@ -201,9 +256,7 @@ export function DiscordPreviewCard({
                 <span
                   aria-hidden="true"
                   className={`absolute -right-0.5 -bottom-0.5 h-4 w-4 rounded-full border-[3px] border-[var(--vc-card-ink)] ${
-                    rpcStatus.kind === "connected"
-                      ? "bg-[#23A55A]"
-                      : "bg-[#80848E]"
+                    isConnected ? "bg-[#23A55A]" : "bg-[#80848E]"
                   }`}
                 />
               </div>
@@ -226,6 +279,7 @@ export function DiscordPreviewCard({
                   src={connectedUser.avatar_url}
                   alt=""
                   aria-hidden="true"
+                  decoding="async"
                   className="h-7 w-7 rounded-full object-cover"
                 />
               ) : (
@@ -236,9 +290,7 @@ export function DiscordPreviewCard({
               <span
                 aria-hidden="true"
                 className={`absolute -right-0.5 -bottom-0.5 h-2.5 w-2.5 rounded-full border-2 border-[#12151C] ${
-                  rpcStatus.kind === "connected"
-                    ? "bg-[#23A55A]"
-                    : "bg-[#80848E]"
+                  isConnected ? "bg-[#23A55A]" : "bg-[#80848E]"
                 }`}
               />
             </div>
@@ -258,11 +310,11 @@ export function DiscordPreviewCard({
               <span className="truncate">
                 {activityMeta.prefix} {appName}
               </span>
-              {liveAutoApply && rpcStatus.kind === "connected" && (
+              {liveAutoApply && isConnected ? (
                 <span className="shrink-0 text-[11px] font-medium text-[var(--vc-accent-text)]">
                   {liveSyncing ? "Синхронизация..." : "Автосинхронизация"}
                 </span>
-              )}
+              ) : null}
             </div>
 
             <div className="flex items-start gap-3">
@@ -273,6 +325,7 @@ export function DiscordPreviewCard({
                     src={largePreviewSrc}
                     alt={activity.large_text || "Обложка статуса"}
                     title={activity.large_text || undefined}
+                    decoding="async"
                     onError={() => setLargeImgBroken(true)}
                     className="h-[76px] w-[76px] rounded-xl bg-[#1A1D24] object-cover"
                   />
@@ -282,62 +335,53 @@ export function DiscordPreviewCard({
                   </div>
                 )}
 
-                {smallPreviewSrc && !smallImgBroken && (
+                {smallPreviewSrc && !smallImgBroken ? (
                   <img
                     src={smallPreviewSrc}
                     alt={activity.small_text || "Мини-значок"}
                     title={activity.small_text || undefined}
+                    decoding="async"
                     onError={() => setSmallImgBroken(true)}
                     className="absolute -right-1.5 -bottom-1.5 h-7 w-7 rounded-full border-[2.5px] border-[#14161E] bg-[#181B22] object-cover"
                   />
-                )}
+                ) : null}
               </div>
 
-              {/* Activity details, state + party, timer + quick reset */}
+              {/* Activity details, state + party, isolated 1Hz timer + quick reset */}
               <div className="min-w-0 flex-1 space-y-0.5">
                 <div className="truncate text-[14px] font-semibold text-[#F2F3F5]">
                   {activity.details.trim() || appName}
                 </div>
 
-                {(activity.state.trim() || partyText) && (
+                {activity.state.trim() || partyText ? (
                   <div className="line-clamp-2 text-[12px] leading-snug text-[#DBDEE1]">
                     {activity.state.trim()}
-                    {partyText && (
+                    {partyText ? (
                       <span className="font-mono-num ml-1 text-[#A7B0C2]">
                         {partyText}
                       </span>
-                    )}
+                    ) : null}
                   </div>
-                )}
+                ) : null}
 
-                {timerText && (
-                  <div className="flex items-center gap-1.5 pt-1">
-                    <span className="font-mono-num text-[11px] font-medium text-[#3BD27A]">
-                      {timerText}
-                    </span>
-                    {rpcStatus.kind === "connected" && (
-                      <button
-                        type="button"
-                        onClick={onResetTimer}
-                        aria-label="Сбросить таймер активности"
-                        title="Сбросить таймер активности"
-                        className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-transparent text-[var(--vc-text-muted)] transition-colors hover:border-[var(--vc-border-strong)] hover:bg-[var(--vc-panel-elevated)] hover:text-white cursor-pointer"
-                      >
-                        <RotateCcw className="h-3 w-3" aria-hidden="true" />
-                      </button>
-                    )}
-                  </div>
-                )}
+                <LiveTimerBadge
+                  timestampMode={activity.timestamp_mode}
+                  backdateHours={activity.backdate_hours}
+                  countdownMinutes={activity.countdown_minutes}
+                  sinceUnix={sinceUnix}
+                  isConnected={isConnected}
+                  onResetTimer={onResetTimer}
+                />
               </div>
             </div>
 
-            {largeImgBroken && (
+            {largeImgBroken ? (
               <p className="mt-2.5 rounded-lg border border-[#F0B232]/35 bg-[#F0B232]/10 px-2.5 py-1.5 text-[11px] text-[#FDE09B]">
                 Предпросмотр не смог загрузить эту ссылку. Убедитесь, что указана прямая ссылка на PNG, JPG, WebP или GIF.
               </p>
-            )}
+            ) : null}
 
-            {validButtons.length > 0 && (
+            {validButtons.length > 0 ? (
               <div className="mt-3 space-y-1.5">
                 {validButtons.map((btn, idx) => (
                   <button
@@ -350,23 +394,23 @@ export function DiscordPreviewCard({
                   </button>
                 ))}
               </div>
-            )}
+            ) : null}
           </div>
         </div>
       </div>
 
       {/* Controls & Feedback Footer */}
       <div className="p-4">
-        {rpcStatus.kind === "error" && (
+        {rpcStatus.kind === "error" ? (
           <div
             role="alert"
             className="mb-3 rounded-lg border border-[#ED4245]/45 bg-[#ED4245]/10 px-3 py-2 text-xs text-[#FFB5B7]"
           >
             {rpcStatus.message}
           </div>
-        )}
+        ) : null}
 
-        {rpcStatus.kind === "reconnecting" && (
+        {rpcStatus.kind === "reconnecting" ? (
           <div
             role="status"
             aria-live="polite"
@@ -374,7 +418,7 @@ export function DiscordPreviewCard({
           >
             {rpcStatus.last_error}. Повторное подключение каждые 4 секунды.
           </div>
-        )}
+        ) : null}
 
         <div className="flex items-center gap-2">
           {!isActive ? (
@@ -427,4 +471,4 @@ export function DiscordPreviewCard({
       </div>
     </section>
   );
-}
+});

@@ -15,9 +15,16 @@ pub const DEFAULT_GITHUB_APP_ID: &str = "607587875122446359";
 pub const DEFAULT_STACKOVERFLOW_APP_ID: &str = "610123745033584651";
 pub const DEFAULT_PREMID_APP_ID: &str = "792735245488488458";
 
+fn vibecord_promo_button() -> Vec<ActivityButton> {
+    vec![ActivityButton {
+        label: "Сделано в VibeCord".to_string(),
+        url: "https://github.com/blinoed-UWU/vibecord".to_string(),
+    }]
+}
+
 pub fn builtin_presets() -> Vec<Preset> {
     vec![
-        // ==================== AI ====================
+        // ==================== AI (7) ====================
         Preset {
             id: "vibecode".to_string(),
             name: "Вайбкожу (ChatGPT)".to_string(),
@@ -37,12 +44,57 @@ pub fn builtin_presets() -> Vec<Preset> {
                 timestamp_mode: TimestampMode::Elapsed,
                 backdate_hours: 4,
                 countdown_minutes: 60,
-                buttons: vec![ActivityButton {
-                    label: "Сделано в VibeCord".to_string(),
-                    url: "https://github.com/blinoed-UWU/vibecord".to_string(),
-                }],
+                buttons: vibecord_promo_button(),
                 party_size: 0,
                 party_max: 0,
+            },
+        },
+        Preset {
+            id: "limit_bug".to_string(),
+            name: "Жук-лимитоед".to_string(),
+            builtin: true,
+            category: "ai".to_string(),
+            favorite: true,
+            activity: ActivityConfig {
+                client_id: DEFAULT_GEMINI_AISTUDIO_APP_ID.to_string(),
+                activity_type: 0,
+                status_display_type: 2,
+                details: "Молю жука-лимитоеда не съедать мои лимиты".to_string(),
+                state: "Осталось 3% квоты до ресета, дышу через раз и пишу промпт одним словом".to_string(),
+                large_image: format!("{PRESET_BASE_URL}/limit_bug.png"),
+                large_text: "Квота на исходе: 3%".to_string(),
+                small_image: format!("{PRESET_BASE_URL}/badge_quota.png"),
+                small_text: "Жук-лимитоед рядом".to_string(),
+                timestamp_mode: TimestampMode::Elapsed,
+                backdate_hours: 4,
+                countdown_minutes: 60,
+                buttons: vibecord_promo_button(),
+                party_size: 0,
+                party_max: 0,
+            },
+        },
+        Preset {
+            id: "antigravity_swarm".to_string(),
+            name: "Рой агентов (я в душ)".to_string(),
+            builtin: true,
+            category: "ai".to_string(),
+            favorite: true,
+            activity: ActivityConfig {
+                client_id: DEFAULT_GEMINI_AISTUDIO_APP_ID.to_string(),
+                activity_type: 0,
+                status_display_type: 2,
+                details: "Запустил /swarm и ушел в душ".to_string(),
+                state: "Пять нейросетей спорят об архитектуре, пока я мою голову".to_string(),
+                large_image: format!("{PRESET_BASE_URL}/swarm_agents.png"),
+                large_text: "5 агентов в рое · Я в душе".to_string(),
+                small_image: format!("{PRESET_BASE_URL}/badge_ai.png"),
+                small_text: "Multi-Agent Swarm".to_string(),
+                timestamp_mode: TimestampMode::Elapsed,
+                backdate_hours: 2,
+                countdown_minutes: 60,
+                buttons: vibecord_promo_button(),
+                party_size: 5,
+                party_max: 5,
             },
         },
         Preset {
@@ -64,10 +116,7 @@ pub fn builtin_presets() -> Vec<Preset> {
                 timestamp_mode: TimestampMode::Elapsed,
                 backdate_hours: 3,
                 countdown_minutes: 60,
-                buttons: vec![ActivityButton {
-                    label: "Сделано в VibeCord".to_string(),
-                    url: "https://github.com/blinoed-UWU/vibecord".to_string(),
-                }],
+                buttons: vibecord_promo_button(),
                 party_size: 0,
                 party_max: 0,
             },
@@ -91,10 +140,7 @@ pub fn builtin_presets() -> Vec<Preset> {
                 timestamp_mode: TimestampMode::Elapsed,
                 backdate_hours: 2,
                 countdown_minutes: 60,
-                buttons: vec![ActivityButton {
-                    label: "Сделано в VibeCord".to_string(),
-                    url: "https://github.com/blinoed-UWU/vibecord".to_string(),
-                }],
+                buttons: vibecord_promo_button(),
                 party_size: 0,
                 party_max: 0,
             },
@@ -123,7 +169,31 @@ pub fn builtin_presets() -> Vec<Preset> {
                 party_max: 0,
             },
         },
-        // ==================== DEV ====================
+        Preset {
+            id: "token_millionaire".to_string(),
+            name: "Сжигаю токены".to_string(),
+            builtin: true,
+            category: "ai".to_string(),
+            favorite: false,
+            activity: ActivityConfig {
+                client_id: DEFAULT_CLAUDE_APP_ID.to_string(),
+                activity_type: 0,
+                status_display_type: 2,
+                details: "Контекст 2M токенов — полет дорогой".to_string(),
+                state: "Скинул нейросети один лог ошибки размером с «Войну и мир»".to_string(),
+                large_image: format!("{PRESET_BASE_URL}/tokens_burn.png"),
+                large_text: "Токены горят синим пламенем".to_string(),
+                small_image: format!("{PRESET_BASE_URL}/badge_fire.png"),
+                small_text: "2 000 000 токенов".to_string(),
+                timestamp_mode: TimestampMode::Elapsed,
+                backdate_hours: 2,
+                countdown_minutes: 60,
+                buttons: vec![],
+                party_size: 0,
+                party_max: 0,
+            },
+        },
+        // ==================== DEV (9) ====================
         Preset {
             id: "bugfix".to_string(),
             name: "Чинил 1 баг — создал 14".to_string(),
@@ -142,6 +212,78 @@ pub fn builtin_presets() -> Vec<Preset> {
                 small_text: "git push --force".to_string(),
                 timestamp_mode: TimestampMode::CustomBackdate,
                 backdate_hours: 4,
+                countdown_minutes: 60,
+                buttons: vec![],
+                party_size: 0,
+                party_max: 0,
+            },
+        },
+        Preset {
+            id: "prod_works_dont_touch".to_string(),
+            name: "Работает — не трогай".to_string(),
+            builtin: true,
+            category: "dev".to_string(),
+            favorite: false,
+            activity: ActivityConfig {
+                client_id: DEFAULT_VSCODE_APP_ID.to_string(),
+                activity_type: 0,
+                status_display_type: 2,
+                details: "Код держится на костыле 2019 года".to_string(),
+                state: "Удалил один комментарий — упала авторизация, вернул обратно".to_string(),
+                large_image: format!("{PRESET_BASE_URL}/duct_tape.png"),
+                large_text: "Не дышать на легаси".to_string(),
+                small_image: format!("{PRESET_BASE_URL}/badge_skull.png"),
+                small_text: "Костыль 2019".to_string(),
+                timestamp_mode: TimestampMode::Elapsed,
+                backdate_hours: 4,
+                countdown_minutes: 60,
+                buttons: vec![],
+                party_size: 0,
+                party_max: 0,
+            },
+        },
+        Preset {
+            id: "git_blame_me".to_string(),
+            name: "Сделал git blame — это я".to_string(),
+            builtin: true,
+            category: "dev".to_string(),
+            favorite: false,
+            activity: ActivityConfig {
+                client_id: DEFAULT_GITHUB_APP_ID.to_string(),
+                activity_type: 0,
+                status_display_type: 2,
+                details: "Ищу кто написал этот ужасный код".to_string(),
+                state: "Открыл git blame, увидел свой ник месяц назад и молча закрыл IDE".to_string(),
+                large_image: format!("{PRESET_BASE_URL}/git_blame.png"),
+                large_text: "git blame -> это я".to_string(),
+                small_image: format!("{PRESET_BASE_URL}/badge_skull.png"),
+                small_text: "Автор найден".to_string(),
+                timestamp_mode: TimestampMode::Elapsed,
+                backdate_hours: 2,
+                countdown_minutes: 60,
+                buttons: vec![],
+                party_size: 0,
+                party_max: 0,
+            },
+        },
+        Preset {
+            id: "stackoverflow_copy".to_string(),
+            name: "Сеньор Копипастер".to_string(),
+            builtin: true,
+            category: "dev".to_string(),
+            favorite: false,
+            activity: ActivityConfig {
+                client_id: DEFAULT_STACKOVERFLOW_APP_ID.to_string(),
+                activity_type: 0,
+                status_display_type: 2,
+                details: "Интегрирую ответы со Stack Overflow".to_string(),
+                state: "Не понимаю почему это работает, но тесты зеленые — пушу в прод".to_string(),
+                large_image: format!("{PRESET_BASE_URL}/copypaste.png"),
+                large_text: "Ctrl+C · Ctrl+V · Готово".to_string(),
+                small_image: format!("{PRESET_BASE_URL}/badge_fire.png"),
+                small_text: "Stack Overflow Driven".to_string(),
+                timestamp_mode: TimestampMode::Elapsed,
+                backdate_hours: 3,
                 countdown_minutes: 60,
                 buttons: vec![],
                 party_size: 0,
@@ -268,7 +410,7 @@ pub fn builtin_presets() -> Vec<Preset> {
                 party_max: 0,
             },
         },
-        // ==================== VIBE ====================
+        // ==================== VIBE (6) ====================
         Preset {
             id: "deep_chill".to_string(),
             name: "В глубоком потоке (сплю)".to_string(),
@@ -287,6 +429,54 @@ pub fn builtin_presets() -> Vec<Preset> {
                 small_text: "Не беспокоить".to_string(),
                 timestamp_mode: TimestampMode::Elapsed,
                 backdate_hours: 8,
+                countdown_minutes: 60,
+                buttons: vec![],
+                party_size: 0,
+                party_max: 0,
+            },
+        },
+        Preset {
+            id: "shower_debugger".to_string(),
+            name: "Дебажу в душе".to_string(),
+            builtin: true,
+            category: "vibe".to_string(),
+            favorite: false,
+            activity: ActivityConfig {
+                client_id: DEFAULT_PREMID_APP_ID.to_string(),
+                activity_type: 3,
+                status_display_type: 2,
+                details: "Генерирую архитектуру в душе".to_string(),
+                state: "За 5 минут под водой нашел баг, который искал весь день за монитором".to_string(),
+                large_image: format!("{PRESET_BASE_URL}/shower_debug.png"),
+                large_text: "Лучший дебаггер — горячий душ".to_string(),
+                small_image: format!("{PRESET_BASE_URL}/badge_moon.png"),
+                small_text: "Эврика!".to_string(),
+                timestamp_mode: TimestampMode::Elapsed,
+                backdate_hours: 1,
+                countdown_minutes: 60,
+                buttons: vec![],
+                party_size: 0,
+                party_max: 0,
+            },
+        },
+        Preset {
+            id: "afk_tea_ceremony".to_string(),
+            name: "Ушел заваривать чай".to_string(),
+            builtin: true,
+            category: "vibe".to_string(),
+            favorite: false,
+            activity: ActivityConfig {
+                client_id: DEFAULT_PREMID_APP_ID.to_string(),
+                activity_type: 3,
+                status_display_type: 2,
+                details: "Стратегический перерыв на чай".to_string(),
+                state: "Вернусь через 5 минут (на самом деле через два часа)".to_string(),
+                large_image: format!("{PRESET_BASE_URL}/tea_afk.png"),
+                large_text: "5 минут = 2 часа".to_string(),
+                small_image: format!("{PRESET_BASE_URL}/badge_coffee.png"),
+                small_text: "Чайная церемония".to_string(),
+                timestamp_mode: TimestampMode::Elapsed,
+                backdate_hours: 2,
                 countdown_minutes: 60,
                 buttons: vec![],
                 party_size: 0,
@@ -370,12 +560,104 @@ pub fn builtin_presets() -> Vec<Preset> {
 
 pub fn default_state() -> PersistedState {
     let presets = builtin_presets();
-    let first = presets[0].clone();
+    let (active_preset_id, current_activity) = match presets.first() {
+        Some(first) => (first.id.clone(), first.activity.clone()),
+        None => (
+            "vibecode".to_string(),
+            ActivityConfig {
+                client_id: DEFAULT_CHATGPT_APP_ID.to_string(),
+                activity_type: 0,
+                status_display_type: 2,
+                details: "Вайбкожу".to_string(),
+                state: String::new(),
+                large_image: String::new(),
+                large_text: String::new(),
+                small_image: String::new(),
+                small_text: String::new(),
+                timestamp_mode: TimestampMode::Elapsed,
+                backdate_hours: 4,
+                countdown_minutes: 60,
+                buttons: vec![],
+                party_size: 0,
+                party_max: 0,
+            },
+        ),
+    };
+
     PersistedState {
-        active_preset_id: first.id,
-        current_activity: first.activity,
+        active_preset_id,
+        current_activity,
         presets,
         settings: AppSettings::default(),
         rotation: RotationConfig::default(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::discord_rpc::validate_client_id;
+    use std::collections::HashSet;
+
+    #[test]
+    fn has_22_valid_categorized_builtin_presets_with_limit_bug_at_index_1() {
+        let presets = builtin_presets();
+        assert_eq!(presets.len(), 22);
+
+        assert_eq!(presets[0].id, "vibecode");
+        assert_eq!(presets[1].id, "limit_bug");
+        assert_eq!(presets[1].name, "Жук-лимитоед");
+        assert_eq!(presets[1].category, "ai");
+        assert!(presets[1].favorite);
+        assert_eq!(
+            presets[1].activity.details,
+            "Молю жука-лимитоеда не съедать мои лимиты"
+        );
+        assert!(presets[1].activity.large_image.ends_with("/limit_bug.png"));
+        assert!(presets[1]
+            .activity
+            .small_image
+            .ends_with("/badge_quota.png"));
+
+        let swarm = presets
+            .iter()
+            .find(|p| p.id == "antigravity_swarm")
+            .expect("antigravity_swarm");
+        assert!(swarm.favorite);
+        assert_eq!(swarm.activity.party_size, 5);
+        assert_eq!(swarm.activity.party_max, 5);
+
+        let mut seen_ids = HashSet::new();
+        for p in &presets {
+            assert!(p.builtin);
+            assert!(seen_ids.insert(p.id.as_str()), "duplicate id {}", p.id);
+            assert!(
+                matches!(p.category.as_str(), "ai" | "dev" | "vibe"),
+                "unexpected category {}",
+                p.category
+            );
+            assert!(
+                validate_client_id(&p.activity.client_id).is_ok(),
+                "invalid client_id on {}",
+                p.id
+            );
+            assert!(
+                (2..=128).contains(&p.activity.details.encode_utf16().count()),
+                "details UTF-16 out of bounds on {}",
+                p.id
+            );
+            assert!(
+                (2..=128).contains(&p.activity.state.encode_utf16().count()),
+                "state UTF-16 out of bounds on {}",
+                p.id
+            );
+            assert!(p.activity.large_image.starts_with(PRESET_BASE_URL));
+            assert!(p.activity.small_image.starts_with(PRESET_BASE_URL));
+        }
+
+        let ai_count = presets.iter().filter(|p| p.category == "ai").count();
+        let dev_count = presets.iter().filter(|p| p.category == "dev").count();
+        let vibe_count = presets.iter().filter(|p| p.category == "vibe").count();
+        assert_eq!((ai_count, dev_count, vibe_count), (7, 9, 6));
     }
 }

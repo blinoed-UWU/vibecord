@@ -1,5 +1,10 @@
+import { memo, useEffect, useRef, useState } from "react";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   Check,
+  ClipboardCopy,
+  ExternalLink,
+  Globe,
   Palette,
   Plug,
   RefreshCw,
@@ -8,9 +13,12 @@ import {
 } from "lucide-react";
 import {
   ACCENT_THEMES,
+  GITHUB_REPO_URL,
+  OFFICIAL_WEBSITE_URL,
   formatLogTime,
   normalizeAccentTheme,
 } from "../constants";
+import { isTauriRuntime } from "../mockRuntime";
 import type {
   AccentTheme,
   AppSettings,
@@ -19,6 +27,7 @@ import type {
 } from "../types";
 
 interface SystemPanelProps {
+  appVersion: string;
   settings: AppSettings;
   autostartEnabled: boolean;
   autostartBusy: boolean;
@@ -28,6 +37,7 @@ interface SystemPanelProps {
   onToggleAutostart: (enabled: boolean) => void;
   onReconnectRpc: () => void;
   onClearLogs: () => void;
+  onNotify: (message: string, tone?: "ok" | "error") => void;
 }
 
 interface ToggleRowProps {
@@ -105,7 +115,48 @@ function logLevelBadge(level: string): { label: string; tone: string } {
   }
 }
 
-export function SystemPanel({
+function formatRpcDiagnosticStatus(rpcStatus: RpcConnectionStatus): string {
+  switch (rpcStatus.kind) {
+    case "connected": {
+      const userLabel = rpcStatus.user
+        ? `${rpcStatus.user.username} (${rpcStatus.user.id})`
+        : "неизвестен";
+      return `connected | user=${userLabel} | app_id=${rpcStatus.client_id}`;
+    }
+    case "connecting":
+      return "connecting";
+    case "reconnecting":
+      return `reconnecting | attempt=${rpcStatus.attempt} | last_error=${rpcStatus.last_error}`;
+    case "error":
+      return `error | ${rpcStatus.message}`;
+    case "idle":
+    default:
+      return "idle";
+  }
+}
+
+async function copyTextToClipboard(text: string): Promise<void> {
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+    await navigator.clipboard.writeText(text);
+    return;
+  }
+
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.setAttribute("readonly", "true");
+  textarea.style.position = "fixed";
+  textarea.style.opacity = "0";
+  document.body.appendChild(textarea);
+  textarea.select();
+  const ok = document.execCommand("copy");
+  document.body.removeChild(textarea);
+  if (!ok) {
+    throw new Error("Буфер обмена недоступен в текущей среде");
+  }
+}
+
+export const SystemPanel = memo(function SystemPanel({
+  appVersion,
   settings,
   autostartEnabled,
   autostartBusy,
@@ -115,7 +166,19 @@ export function SystemPanel({
   onToggleAutostart,
   onReconnectRpc,
   onClearLogs,
+  onNotify,
 }: SystemPanelProps) {
+  const [copiedDiag, setCopiedDiag] = useState(false);
+  const copyFeedbackTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyFeedbackTimerRef.current !== null) {
+        window.clearTimeout(copyFeedbackTimerRef.current);
+      }
+    };
+  }, []);
+
   const currentAccent = normalizeAccentTheme(settings.accent_theme);
   const socketPath =
     rpcStatus.kind === "connected" && rpcStatus.socket_path
@@ -124,6 +187,51 @@ export function SystemPanel({
 
   const handleSelectAccent = (theme: AccentTheme) => {
     onUpdateSettings({ ...settings, accent_theme: theme });
+  };
+
+  const handleCopyDiagnostics = async () => {
+    const recentLogs = logs.slice(0, 25);
+    const lines = [
+      `VibeCord v${appVersion}`,
+      `Среда: ${isTauriRuntime() ? "Tauri Desktop" : "Browser Preview"}`,
+      `Платформа: ${typeof navigator !== "undefined" ? navigator.userAgent : "unknown"}`,
+      `Статус RPC: ${formatRpcDiagnosticStatus(rpcStatus)}`,
+      `Сокет IPC: ${socketPath ?? "Не подключен"}`,
+      `Настройки: close_to_tray=${settings.close_to_tray}, start_minimized=${settings.start_minimized}, auto_connect=${settings.auto_connect_on_launch}, live_auto_apply=${settings.live_auto_apply}, auto_updates=${settings.auto_check_updates}, autostart=${autostartEnabled}, theme=${currentAccent}`,
+      `Последние события IPC (${recentLogs.length}):`,
+      ...(recentLogs.length > 0
+        ? recentLogs.map(
+            (entry) =>
+              `[${formatLogTime(entry.timestamp_unix)}] [${entry.level.toUpperCase()}] ${entry.message}`,
+          )
+        : ["(журнал пуст)"]),
+    ];
+
+    try {
+      await copyTextToClipboard(lines.join("\n"));
+      setCopiedDiag(true);
+      if (copyFeedbackTimerRef.current !== null) {
+        window.clearTimeout(copyFeedbackTimerRef.current);
+      }
+      copyFeedbackTimerRef.current = window.setTimeout(() => {
+        setCopiedDiag(false);
+        copyFeedbackTimerRef.current = null;
+      }, 2200);
+      onNotify("Диагностика скопирована в буфер обмена", "ok");
+    } catch (err) {
+      onNotify(
+        `Не удалось скопировать диагностику: ${err instanceof Error ? err.message : String(err)}`,
+        "error",
+      );
+    }
+  };
+
+  const handleOpenExternal = (url: string) => {
+    if (isTauriRuntime()) {
+      void openUrl(url);
+    } else {
+      window.open(url, "_blank", "noopener,noreferrer");
+    }
   };
 
   return (
@@ -239,7 +347,7 @@ export function SystemPanel({
                   className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-white/20"
                   style={{ backgroundColor: theme.swatch }}
                 >
-                  {selected && (
+                  {selected ? (
                     <Check
                       className={`h-3 w-3 stroke-[3] ${
                         theme.id === "emerald" || theme.id === "ember"
@@ -247,7 +355,7 @@ export function SystemPanel({
                           : "text-white"
                       }`}
                     />
-                  )}
+                  ) : null}
                 </span>
                 <div className="min-w-0">
                   <div className="truncate text-xs font-semibold text-[var(--vc-text)]">
@@ -280,6 +388,21 @@ export function SystemPanel({
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => void handleCopyDiagnostics()}
+              className="inline-flex min-h-[30px] items-center gap-1.5 rounded-lg border border-[var(--vc-border-strong)] bg-[var(--vc-panel-elevated)] px-2.5 py-1 text-xs font-medium text-[#E4E8F2] transition-colors hover:border-[var(--vc-accent-border)] hover:text-white cursor-pointer"
+            >
+              {copiedDiag ? (
+                <Check className="h-3.5 w-3.5 text-[#3BD27A]" aria-hidden="true" />
+              ) : (
+                <ClipboardCopy className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              <span>
+                {copiedDiag ? "Скопировано" : "Копировать диагностику"}
+              </span>
+            </button>
+
             <button
               type="button"
               onClick={onReconnectRpc}
@@ -347,7 +470,30 @@ export function SystemPanel({
             })
           )}
         </div>
+
+        {/* Subtle Official Website & GitHub Footer */}
+        <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--vc-border)] pt-3 text-xs text-[var(--vc-text-muted)]">
+          <span>VibeCord v{appVersion} — легкий клиент Discord Rich Presence</span>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => handleOpenExternal(OFFICIAL_WEBSITE_URL)}
+              className="inline-flex min-h-[28px] items-center gap-1.5 rounded-md border border-[var(--vc-border)] bg-[var(--vc-input)] px-2.5 py-1 text-xs font-medium text-[#CFD6E4] transition-colors hover:border-[var(--vc-accent-border)] hover:text-white cursor-pointer"
+            >
+              <Globe className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Официальный сайт</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleOpenExternal(GITHUB_REPO_URL)}
+              className="inline-flex min-h-[28px] items-center gap-1.5 rounded-md border border-[var(--vc-border)] bg-[var(--vc-input)] px-2.5 py-1 text-xs font-medium text-[#CFD6E4] transition-colors hover:border-[var(--vc-border-strong)] hover:text-white cursor-pointer"
+            >
+              <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>GitHub</span>
+            </button>
+          </div>
+        </div>
       </section>
     </div>
   );
-}
+});
